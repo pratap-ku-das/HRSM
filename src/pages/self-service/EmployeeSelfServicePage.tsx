@@ -18,6 +18,7 @@ import type {
   LeaveEncashmentItem,
 } from '../../types/leaveEncashment';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../context/AuthContext';
 import { EmptyState } from '../../components/ui/EmptyState';
 import { MyPaySection } from './MyPaySection';
 
@@ -51,7 +52,9 @@ export const EmployeeSelfServicePage: React.FC<{
   section: Section;
 }> = ({ section }) => {
   const toast = useToast();
+  const { currentUser } = useAuth();
   const [busy, setBusy] = useState(false);
+  const [unlinkedEmployee, setUnlinkedEmployee] = useState(false);
   const [attendance, setAttendance] = useState<AttendanceRecord[]>([]);
   const [leave, setLeave] = useState<LeaveData | null>(null);
   const [encashmentEligibility, setEncashmentEligibility] =
@@ -90,6 +93,7 @@ export const EmployeeSelfServicePage: React.FC<{
 
   const load = useCallback(async () => {
     setBusy(true);
+    setUnlinkedEmployee(false);
     try {
       if (section === 'attendance') {
         setAttendance(await api.getMyAttendance());
@@ -130,10 +134,12 @@ export const EmployeeSelfServicePage: React.FC<{
         setExpenses(await api.getMyExpenses());
       }
     } catch (error) {
-      toast.error(
-        `${meta.title} could not be loaded`,
-        error instanceof Error ? error.message : 'Unknown error',
-      );
+      const msg = error instanceof Error ? error.message : 'Unknown error';
+      if (msg.toLowerCase().includes('employee profile is linked')) {
+        setUnlinkedEmployee(true);
+      } else {
+        toast.error(`${meta.title} could not be loaded`, msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -253,7 +259,21 @@ export const EmployeeSelfServicePage: React.FC<{
         </button>
       </header>
 
-      {section === 'attendance' && (
+      {(unlinkedEmployee || !currentUser?.employeeId) && !busy && (
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/10 p-5 text-sm text-amber-100">
+          <div className="flex items-start gap-3">
+            <Info className="h-5 w-5 text-amber-400 shrink-0 mt-0.5" />
+            <div>
+              <strong className="block font-semibold text-amber-200">No employee profile linked to this account</strong>
+              <p className="mt-1 text-xs text-amber-200/80">
+                Administrator accounts created during workspace registration do not have a personal employee record by default. To use personal attendance, leave, payslips, and expenses, onboard an employee record using your work email ({currentUser?.email}) from the Employees directory.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!unlinkedEmployee && section === 'attendance' && (
         <div className="overflow-auto rounded-2xl border border-slate-800 bg-slate-900/60">
           <table className="w-full min-w-[640px] text-xs">
             <thead>
@@ -312,7 +332,7 @@ export const EmployeeSelfServicePage: React.FC<{
         </div>
       )}
 
-      {section === 'leave' && (
+      {!unlinkedEmployee && section === 'leave' && (
         <div className="space-y-6">
           {/* Leave Balances Grid */}
           <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
@@ -728,9 +748,9 @@ export const EmployeeSelfServicePage: React.FC<{
         </div>
       )}
 
-      {section === 'pay' && <MyPaySection payslips={payslips} busy={busy} />}
+      {!unlinkedEmployee && section === 'pay' && <MyPaySection payslips={payslips} busy={busy} />}
 
-      {section === 'expenses' && (
+      {!unlinkedEmployee && section === 'expenses' && (
         <>
           <div className="bg-slate-900/50 border border-slate-800 rounded-2xl p-4 text-xs text-slate-400 flex flex-col sm:flex-row justify-between gap-2">
             <div>

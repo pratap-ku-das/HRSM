@@ -26,6 +26,11 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.currentCoroutineContext
 
 @Singleton class OrbitRepository @Inject constructor(private val api: OrbitApi, private val tokens: TokenStore,private val database:OrbitDatabase,private val json:Json,@ApplicationContext private val context:Context) {
+    suspend fun registerCompany(request: RegisterCompanyRequest) = api.registerCompany(request)
+    suspend fun subscriptionStatus() = api.subscriptionStatus().data
+    suspend fun subscriptionPlans() = api.subscriptionPlans().data
+    suspend fun rbacConfiguration() = api.rbacConfiguration().data
+    suspend fun updateUserRole(userId: String, role: String) = api.updateUserRole(userId, UpdateUserRoleRequest(role)).data
     suspend fun androidRelease() = api.androidRelease().data
     suspend fun restore(): MeDto? { val refresh = tokens.refresh() ?: return null; val session = runCatching { api.refresh(RefreshRequest(refresh, Build.MODEL)).data }.getOrElse { tokens.clear(); return null }; tokens.save(session.accessToken, session.refreshToken); return runCatching { api.me().data }.getOrNull() }
     suspend fun login(email: String, password: String, mfaCode:String?): MeDto { val session = api.login(LoginRequest(email.trim(), password, Build.MODEL, mfaCode)).data; tokens.save(session.accessToken, session.refreshToken); return api.me().data }
@@ -373,7 +378,14 @@ import kotlinx.coroutines.currentCoroutineContext
 
 fun Throwable.userMessage(): String = when (this) {
     is HttpException -> runCatching {
-        JSONObject(response()?.errorBody()?.string().orEmpty()).getJSONObject("error").getString("message")
+        val raw = response()?.errorBody()?.string().orEmpty()
+        val obj = JSONObject(raw)
+        val errVal = obj.opt("error")
+        when (errVal) {
+            is JSONObject -> errVal.optString("message").ifBlank { "Request failed (${code()})." }
+            is String -> errVal.ifBlank { "Request failed (${code()})." }
+            else -> "Request failed (${code()}). Please check the details and try again."
+        }
     }.getOrDefault("Request failed (${code()}). Please check the details and try again.")
     is java.io.IOException -> "OrbitHR could not reach the server. Check your connection."
     else -> message ?: "Something went wrong."

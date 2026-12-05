@@ -57,6 +57,7 @@ import { createPayrollWorkflowRouter } from "./payrollWorkflow.js";
 import { createComplianceRouter } from "./compliance/routes.js";
 import { createSubscriptionRouter } from "./subscription/routes.js";
 import { createSubscriptionEnforcementMiddleware } from "./subscription/subscriptionMiddleware.js";
+import { assertEmployeeSeatAvailable } from "./subscription/subscriptionManager.js";
 
 type AuthUser = {
   id: string;
@@ -509,6 +510,7 @@ export function createV1Router(prisma: PrismaClient) {
     standardHeaders: true,
     legacyHeaders: false,
   });
+  const subscriptionEnforcement = createSubscriptionEnforcementMiddleware(prisma);
   const authenticate = async (
     req: AuthedRequest,
     res: Response,
@@ -552,7 +554,7 @@ export function createV1Router(prisma: PrismaClient) {
         ...access,
         tokenVersion: user.tokenVersion,
       };
-      next();
+      return subscriptionEnforcement(req, res, next);
     } catch {
       return fail(
         res,
@@ -1004,10 +1006,12 @@ export function createV1Router(prisma: PrismaClient) {
       return ok(res, {
         user: {
           id: user!.id,
+          companyId: user!.companyId,
           email: user!.email,
           fullName: user!.fullName,
           role: user!.role,
           avatarUrl: user!.avatarUrl,
+          employeeId: user!.employee?.id,
           permissions: req.auth!.permissions,
         },
         company: user!.company,
@@ -2796,6 +2800,7 @@ export function createV1Router(prisma: PrismaClient) {
         });
         if (old) return ok(res, old.responseJson, old.statusCode);
         const companyId = req.auth!.companyId;
+        await assertEmployeeSeatAvailable(prisma, companyId);
         const [
           department,
           designation,
@@ -3160,7 +3165,6 @@ export function createV1Router(prisma: PrismaClient) {
   router.use(createSettingsRouter(prisma, authenticate));
   router.use(createGovernanceRouter(prisma, authenticate));
   router.use(createComplianceRouter(prisma, authenticate));
-  router.use(createSubscriptionEnforcementMiddleware(prisma));
 
   router.use(
     (error: unknown, _req: Request, res: Response, _next: NextFunction) => {

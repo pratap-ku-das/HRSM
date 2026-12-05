@@ -9,7 +9,7 @@ import {
   verifyAndActivateSubscription,
   superAdminOverrideSubscription,
 } from './subscriptionManager.js';
-import { razorpayService } from './razorpayClient.js';
+import { razorpayService, OFFICIAL_PLANS } from './razorpayClient.js';
 
 type AuthedRequest = Request & {
   auth?: {
@@ -46,20 +46,27 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
       await ensureDefaultPlans(prisma);
       const plans = await prisma.subscriptionPlan.findMany({
         where: { isActive: true },
-        orderBy: { price: 'asc' },
+        orderBy: [{ billingCycle: 'asc' }, { price: 'asc' }],
       });
       return ok(
         res,
-        plans.map((p) => ({
-          id: p.id,
-          code: p.code,
-          name: p.name,
-          description: p.description,
-          price: p.price,
-          currency: p.currency,
-          billingCycle: p.billingCycle,
-          features: Array.isArray(p.features) ? p.features : [],
-        }))
+        plans.map((p) => {
+          const cfg = OFFICIAL_PLANS[p.code];
+          return {
+            id: p.id,
+            code: p.code,
+            name: p.name,
+            description: p.description,
+            price: p.price,
+            yearlyPrice: cfg?.yearlyPrice,
+            originalPrice: cfg?.originalPrice,
+            discountPercent: cfg?.discountPercent,
+            offerTag: cfg?.offerTag,
+            currency: p.currency,
+            billingCycle: p.billingCycle,
+            features: Array.isArray(p.features) ? p.features : [],
+          };
+        })
       );
     } catch (err) {
       next(err);
@@ -99,13 +106,20 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
         }
 
         const schema = z.object({
-          planCode: z.enum(['STARTER', 'GROWTH', 'BUSINESS']),
+          planCode: z.enum([
+            'STARTER',
+            'GROWTH',
+            'BUSINESS',
+            'STARTER_YEARLY',
+            'GROWTH_YEARLY',
+            'BUSINESS_YEARLY',
+          ]),
           withTrial: z.boolean().optional(),
           trialDays: z.number().int().positive().optional(),
         });
         const parsed = schema.safeParse(req.body);
         if (!parsed.success) {
-          return fail(res, 400, 'INVALID_INPUT', 'A valid plan code (STARTER, GROWTH, or BUSINESS) is required.');
+          return fail(res, 400, 'INVALID_INPUT', 'A valid plan code (STARTER, GROWTH, BUSINESS, or yearly equivalent) is required.');
         }
 
         const checkoutData = await initializeSubscriptionCheckout(prisma, companyId, parsed.data.planCode, {
@@ -140,7 +154,14 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
           razorpay_subscription_id: z.string().optional(),
           razorpay_order_id: z.string().optional(),
           razorpay_signature: z.string().min(1),
-          planCode: z.enum(['STARTER', 'GROWTH', 'BUSINESS']),
+          planCode: z.enum([
+            'STARTER',
+            'GROWTH',
+            'BUSINESS',
+            'STARTER_YEARLY',
+            'GROWTH_YEARLY',
+            'BUSINESS_YEARLY',
+          ]),
           isTrialAutopay: z.boolean().optional(),
           trialDays: z.number().int().positive().optional(),
         });

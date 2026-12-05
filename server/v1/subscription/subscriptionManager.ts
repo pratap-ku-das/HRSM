@@ -4,12 +4,62 @@ import { razorpayService, OFFICIAL_PLANS, type RazorpayPlanConfig } from './razo
 export const GRACE_PERIOD_DAYS = 7;
 export const TRIAL_PERIOD_DAYS = 14;
 
+export function getPlanEmployeeLimit(planCode?: string | null): number | null {
+  const upper = String(planCode || 'STARTER').toUpperCase();
+  if (upper.startsWith('STARTER')) return 25;
+  if (upper.startsWith('GROWTH')) return 100;
+  if (upper.startsWith('BUSINESS') || upper.startsWith('ENTERPRISE')) return null;
+  return 25;
+}
+
+export async function assertEmployeeSeatAvailable(
+  prisma: PrismaClient,
+  companyId: string
+): Promise<void> {
+  if (!(prisma as any)?.employee?.count || !(prisma as any)?.companySubscription?.findUnique) {
+    return;
+  }
+
+  const [sub, company, activeCount] = await Promise.all([
+    prisma.companySubscription.findUnique({
+      where: { companyId },
+      include: { plan: true },
+    }),
+    prisma.company?.findUnique
+      ? prisma.company.findUnique({ where: { id: companyId }, select: { plan: true } })
+      : Promise.resolve(null),
+    prisma.employee.count({
+      where: {
+        companyId,
+        status: { in: ['ACTIVE', 'ON_PROBATION', 'ON_LEAVE'] },
+      },
+    }),
+  ]);
+
+  const effectivePlanCode = sub?.plan?.code || company?.plan || 'STARTER';
+  const limit = getPlanEmployeeLimit(effectivePlanCode);
+  if (limit !== null && activeCount >= limit) {
+    const planName = sub?.plan?.name || effectivePlanCode;
+    throw Object.assign(
+      new Error(
+        `Your ${planName} plan supports up to ${limit} active employees (currently ${activeCount}). Upgrade your subscription on the Billing page to add more staff.`
+      ),
+      { status: 402, code: 'PLAN_EMPLOYEE_LIMIT_REACHED' }
+    );
+  }
+}
+
 export interface SubscriptionStatusOverview {
   status: SubscriptionStatus;
   plan: {
     code: string;
     name: string;
     monthlyPrice: number;
+    yearlyPrice?: number;
+    originalPrice?: number;
+    discountPercent?: number;
+    offerTag?: string;
+    billingCycle?: string;
     description: string;
     features: string[];
   };
@@ -25,7 +75,7 @@ export interface SubscriptionStatusOverview {
 }
 
 /**
- * Ensures the three standard OrbitHR subscription plans are present in the database.
+ * Ensures the standard OrbitHR monthly and yearly subscription plans are present in the database.
  */
 export async function ensureDefaultPlans(prisma: PrismaClient): Promise<void> {
   const plans = [
@@ -62,6 +112,39 @@ export async function ensureDefaultPlans(prisma: PrismaClient): Promise<void> {
       features: OFFICIAL_PLANS.BUSINESS.features,
       razorpayPlanId: razorpayService.getPlanIdForCode('BUSINESS'),
     },
+    {
+      id: 'plan_starter_yearly_inr',
+      code: 'STARTER_YEARLY',
+      name: OFFICIAL_PLANS.STARTER_YEARLY.name,
+      description: OFFICIAL_PLANS.STARTER_YEARLY.description,
+      price: OFFICIAL_PLANS.STARTER_YEARLY.yearlyPrice ?? 3199,
+      currency: 'INR',
+      billingCycle: 'yearly',
+      features: OFFICIAL_PLANS.STARTER_YEARLY.features,
+      razorpayPlanId: razorpayService.getPlanIdForCode('STARTER_YEARLY'),
+    },
+    {
+      id: 'plan_growth_yearly_inr',
+      code: 'GROWTH_YEARLY',
+      name: OFFICIAL_PLANS.GROWTH_YEARLY.name,
+      description: OFFICIAL_PLANS.GROWTH_YEARLY.description,
+      price: OFFICIAL_PLANS.GROWTH_YEARLY.yearlyPrice ?? 7999,
+      currency: 'INR',
+      billingCycle: 'yearly',
+      features: OFFICIAL_PLANS.GROWTH_YEARLY.features,
+      razorpayPlanId: razorpayService.getPlanIdForCode('GROWTH_YEARLY'),
+    },
+    {
+      id: 'plan_business_yearly_inr',
+      code: 'BUSINESS_YEARLY',
+      name: OFFICIAL_PLANS.BUSINESS_YEARLY.name,
+      description: OFFICIAL_PLANS.BUSINESS_YEARLY.description,
+      price: OFFICIAL_PLANS.BUSINESS_YEARLY.yearlyPrice ?? 11999,
+      currency: 'INR',
+      billingCycle: 'yearly',
+      features: OFFICIAL_PLANS.BUSINESS_YEARLY.features,
+      razorpayPlanId: razorpayService.getPlanIdForCode('BUSINESS_YEARLY'),
+    },
   ];
 
   for (const p of plans) {
@@ -83,6 +166,7 @@ export async function ensureDefaultPlans(prisma: PrismaClient): Promise<void> {
         name: p.name,
         description: p.description,
         price: p.price,
+        billingCycle: p.billingCycle,
         features: p.features,
         razorpayPlanId: p.razorpayPlanId || undefined,
         isActive: true,
@@ -202,13 +286,19 @@ export async function getCompanySubscription(
   }
 
   const features = Array.isArray(sub.plan.features) ? (sub.plan.features as string[]) : [];
+  const cfg = OFFICIAL_PLANS[sub.plan.code];
 
   return {
     status: effectiveStatus,
     plan: {
       code: sub.plan.code,
       name: sub.plan.name,
-      monthlyPrice: sub.plan.price,
+      monthlyPrice: cfg?.monthlyPrice ?? sub.plan.price,
+      yearlyPrice: cfg?.yearlyPrice,
+      originalPrice: cfg?.originalPrice,
+      discountPercent: cfg?.discountPercent,
+      offerTag: cfg?.offerTag,
+      billingCycle: sub.plan.billingCycle || cfg?.billingCycle || 'monthly',
       description: sub.plan.description,
       features,
     },
@@ -245,6 +335,7 @@ export async function initializeSubscriptionCheckout(
   currency: string;
   planCode: string;
   planName: string;
+  billingCycle?: string;
   companyName: string;
   companyEmail: string;
   isTrialAutopay?: boolean;
@@ -274,27 +365,30 @@ export async function initializeSubscriptionCheckout(
   const rzp = razorpayService.getClient();
 
   let razorpaySubscriptionId: string | undefined;
+  let fallbackOrderId: string | undefined;
   const withTrial = Boolean(options?.withTrial);
   const trialDays = options?.trialDays ?? TRIAL_PERIOD_DAYS;
   const now = new Date();
   const trialEndsAtDate = new Date(now.getTime() + trialDays * 86_400_000);
+  const isYearly = plan.billingCycle === 'yearly' || upperCode.endsWith('_YEARLY');
 
   // If Razorpay client is initialized and a Plan ID is available or can be generated
   if (rzp && keyId) {
-    const configuredPlanId = plan.razorpayPlanId || razorpayService.getPlanIdForCode(upperCode);
+    const configuredPlanId = razorpayService.getPlanIdForCode(upperCode) || plan.razorpayPlanId;
 
     if (configuredPlanId && !configuredPlanId.includes('/')) {
       // Use configured recurring subscription plan ID
       try {
         const subPayload: any = {
           plan_id: configuredPlanId,
-          total_count: 60, // 5 years monthly recurring
+          total_count: isYearly ? 5 : 60, // 5 years yearly or 5 years monthly recurring
           quantity: 1,
           customer_notify: 1,
           notes: {
             companyId: company.id,
             companySlug: company.slug,
             planCode: plan.code,
+            billingCycle: plan.billingCycle,
             isTrialAutopay: withTrial ? 'true' : 'false',
             trialDays: String(trialDays),
           },
@@ -312,9 +406,9 @@ export async function initializeSubscriptionCheckout(
       }
     }
 
-    // Fallback: If plan_id is missing or creation fails, create a standard Razorpay checkout Order
-    // for the monthly subscription amount (in paise) so the checkout modal can complete authorization
-    if (!razorpaySubscriptionId) {
+    // Fallback: If plan_id is missing/placeholder or recurring creation fails for immediate payment,
+    // create a standard Razorpay checkout Order (in paise) so checkout can still complete.
+    if (!razorpaySubscriptionId && !withTrial) {
       try {
         const order: any = await rzp.orders.create({
           amount: plan.price * 100, // in paise
@@ -323,23 +417,12 @@ export async function initializeSubscriptionCheckout(
           notes: {
             companyId: company.id,
             planCode: plan.code,
+            billingCycle: plan.billingCycle,
             type: 'SUBSCRIPTION_AUTHORIZATION',
-            isTrialAutopay: withTrial ? 'true' : 'false',
+            isTrialAutopay: 'false',
           },
         });
-        return {
-          orderId: order.id,
-          keyId,
-          amount: plan.price * 100,
-          currency: 'INR',
-          planCode: plan.code,
-          planName: plan.name,
-          companyName: company.name,
-          companyEmail: company.email,
-          isTrialAutopay: withTrial,
-          trialDays,
-          trialEndsAt: trialEndsAtDate.toISOString(),
-        };
+        fallbackOrderId = order.id;
       } catch (orderErr: any) {
         console.error('[RAZORPAY_ORDER_CREATE_ERROR]', orderErr?.message);
       }
@@ -370,11 +453,13 @@ export async function initializeSubscriptionCheckout(
 
   return {
     subscriptionId: razorpaySubscriptionId,
+    orderId: fallbackOrderId,
     keyId: keyId || 'rzp_test_placeholder',
     amount: plan.price * 100,
     currency: 'INR',
     planCode: plan.code,
     planName: plan.name,
+    billingCycle: plan.billingCycle,
     companyName: company.name,
     companyEmail: company.email,
     isTrialAutopay: withTrial,
@@ -467,7 +552,9 @@ export async function verifyAndActivateSubscription(
   const now = new Date();
   const targetDays = trialDays || TRIAL_PERIOD_DAYS;
   const trialEndsAtDate = new Date(now.getTime() + targetDays * 86_400_000);
-  const paidPeriodEnd = new Date(now.getTime() + 30 * 86_400_000); // 30 days
+  const isYearly = plan.billingCycle === 'yearly' || upperCode.endsWith('_YEARLY');
+  const durationDays = isYearly ? 365 : 30;
+  const paidPeriodEnd = new Date(now.getTime() + durationDays * 86_400_000);
 
   const isTrial = Boolean(isTrialAutopay);
   const targetStatus: SubscriptionStatus = isTrial ? 'TRIAL' : 'ACTIVE';
@@ -525,11 +612,16 @@ export async function verifyAndActivateSubscription(
     });
 
     // 3. Update Company plan tier to selected plan
-    const validTiers = ['STARTER', 'GROWTH', 'BUSINESS', 'ENTERPRISE'];
-    const targetTier = validTiers.includes(upperCode) ? (upperCode as any) : 'STARTER';
+    const baseTier = upperCode.startsWith('BUSINESS')
+      ? 'BUSINESS'
+      : upperCode.startsWith('GROWTH')
+      ? 'GROWTH'
+      : upperCode.startsWith('ENTERPRISE')
+      ? 'ENTERPRISE'
+      : 'STARTER';
     await tx.company.update({
       where: { id: companyId },
-      data: { plan: targetTier },
+      data: { plan: baseTier as any },
     });
 
     // 4. Record audit log
@@ -929,11 +1021,16 @@ export async function superAdminOverrideSubscription(
   });
 
   // Keep Company plan in sync
-  const validTiers = ['STARTER', 'GROWTH', 'BUSINESS', 'ENTERPRISE'];
-  const targetTier = validTiers.includes(plan.code) ? (plan.code as any) : 'GROWTH';
+  const baseTier = plan.code.startsWith('BUSINESS')
+    ? 'BUSINESS'
+    : plan.code.startsWith('GROWTH')
+    ? 'GROWTH'
+    : plan.code.startsWith('ENTERPRISE')
+    ? 'ENTERPRISE'
+    : 'STARTER';
   await prisma.company.update({
     where: { id: companyId },
-    data: { plan: targetTier },
+    data: { plan: baseTier as any },
   });
 
   // Record audit log

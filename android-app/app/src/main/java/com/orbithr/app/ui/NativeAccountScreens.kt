@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -16,12 +17,17 @@ import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Computer
+import androidx.compose.material.icons.outlined.CreditCard
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.ManageAccounts
+import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -36,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -182,5 +189,130 @@ private fun DetailCard(label: String, value: String) {
     OrbitGlassCard(Modifier.fillMaxWidth()) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = OrbitMuted)
         Text(value, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun SubscriptionScreen(
+    me: MeDto,
+    back: () -> Unit,
+    vm: SubscriptionViewModel = hiltViewModel(),
+) {
+    val state by vm.state.collectAsState()
+    val uriHandler = LocalUriHandler.current
+    Page("SUBSCRIPTION", "Billing & Plans", "Plan status and available tiers", action = {
+        Row {
+            OrbitIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back)
+            OrbitIconButton(Icons.Outlined.Refresh, "Refresh", vm::refresh)
+        }
+    }) {
+        StateBody(state, vm::refresh) { data ->
+            val sub = data.status
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                item {
+                    OrbitGlassCard(Modifier.fillMaxWidth()) {
+                        Icon(Icons.Outlined.CreditCard, null, tint = OrbitViolet)
+                        Text(sub.plan.name, style = MaterialTheme.typography.titleLarge)
+                        OrbitStatusBadge(sub.status, if (sub.isActive) OrbitMint else OrbitRose)
+                        Spacer(Modifier.height(4.dp))
+                        Text(sub.plan.description, color = OrbitMuted, style = MaterialTheme.typography.bodySmall)
+                        sub.daysRemaining?.let { days ->
+                            Text("$days days remaining in current period", style = MaterialTheme.typography.labelMedium, color = OrbitCyan)
+                        }
+                        sub.currentPeriodEnd?.take(10)?.let { endDate ->
+                            Text("Period ends: $endDate", style = MaterialTheme.typography.bodySmall, color = OrbitMuted)
+                        }
+                        if (me.user.canManageBilling()) {
+                            Spacer(Modifier.height(6.dp))
+                            Button(
+                                onClick = { uriHandler.openUri("https://hr.balajione.dev") },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Outlined.OpenInBrowser, null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Manage Billing & Razorpay on Web")
+                            }
+                        }
+                    }
+                }
+                item { OrbitSectionTitle("Available Plans", "Monthly and 20%-off yearly tiers") }
+                items(data.plans, key = { it.code }) { plan ->
+                    OrbitGlassCard(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Column(Modifier.weight(1f)) {
+                                Text(plan.name, fontWeight = FontWeight.Bold)
+                                Text(plan.description, style = MaterialTheme.typography.bodySmall, color = OrbitMuted)
+                            }
+                            Text(
+                                "₹${plan.price.toInt()}/${if (plan.billingCycle == "yearly") "yr" else "mo"}",
+                                fontWeight = FontWeight.Bold,
+                                color = OrbitViolet,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun UserRolesScreen(
+    me: MeDto,
+    back: () -> Unit,
+    vm: RbacRolesViewModel = hiltViewModel(),
+) {
+    val state by vm.state.collectAsState()
+    val message by vm.actionMessage.collectAsState()
+    val roleOptions = listOf("COMPANY_ADMIN", "HR_MANAGER", "PAYROLL_ADMIN", "MANAGER", "DEPT_HEAD", "EMPLOYEE")
+    Page("ACCESS CONTROL", "User Base Roles", "Promote HR, Payroll & Manager portals", action = {
+        Row {
+            OrbitIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back)
+            OrbitIconButton(Icons.Outlined.Refresh, "Refresh", vm::refresh)
+        }
+    }) {
+        message?.let {
+            OrbitGlassCard(Modifier.fillMaxWidth()) {
+                Text(it, color = OrbitMint, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        StateBody(state, vm::refresh) { users ->
+            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
+                items(users, key = { it.id }) { user ->
+                    var menuOpen by remember { mutableStateOf(false) }
+                    val isSelf = user.id == me.user.id
+                    val isSuper = user.role == "SUPER_ADMIN"
+                    OrbitGlassCard(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth()) {
+                            Icon(Icons.Outlined.ManageAccounts, null, tint = OrbitViolet)
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(user.fullName, fontWeight = FontWeight.Bold)
+                                Text(user.email, style = MaterialTheme.typography.bodySmall, color = OrbitMuted)
+                                OrbitStatusBadge(user.role.replace('_', ' '), OrbitCyan)
+                            }
+                            if (!isSelf && !isSuper) {
+                                OutlinedButton(onClick = { menuOpen = true }) {
+                                    Text("Change role")
+                                }
+                                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                    roleOptions.forEach { role ->
+                                        DropdownMenuItem(
+                                            text = { Text(role.replace('_', ' ')) },
+                                            onClick = {
+                                                menuOpen = false
+                                                vm.clearMessage()
+                                                vm.updateRole(user.id, role)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -1,18 +1,18 @@
 import { Router } from "express";
 
 export const androidRelease = Object.freeze({
-  versionCode: 28,
-  versionName: "1.4.8",
+  versionCode: 29,
+  versionName: "1.4.9",
   downloadUrl:
     "https://hr.balajione.dev/downloads/OrbitHR.apk",
   sha256:
-    "c426c957406470587fbb369b353785bce482b31d3f54c20375fd21ab506264fb",
-  fileSizeBytes: 55418320,
+    "8a437ada5a215535af7153c5b0a07d66978c5ce9deb74068f6b70137d6bb7b7b",
+  fileSizeBytes: 55483924,
   minSupportedVersionCode: 1,
   mandatory: false,
   releaseNotes:
-    "Native Payslip & Form 16 PDF Viewer with pinch-to-zoom and offline ephemeral security, My Assets self-service acknowledgement and return workflows, and ATS candidate conversion.",
-  publishedAt: "2026-10-02",
+    "Self-serve Company Workspace Registration from login, native Subscription & Plan Billing status view, User Base Roles management for admins, HR/Payroll workspace portal access alignment, and clear prompts when an account has no linked employee profile.",
+  publishedAt: "2026-12-05",
 });
 
 export function createMobileReleaseRouter() {

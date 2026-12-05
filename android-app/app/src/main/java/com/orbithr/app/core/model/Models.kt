@@ -11,7 +11,7 @@ import kotlinx.serialization.Serializable
 @Serializable data class EmailRequest(val email:String)
 @Serializable data class TokenPasswordRequest(val token:String,val password:String)
 @Serializable data class RefreshRequest(val refreshToken: String, val deviceName: String? = null)
-@Serializable data class UserDto(val id: String, val email: String, val fullName: String, val role: String, val avatarUrl: String? = null, val permissions: List<String> = emptyList())
+@Serializable data class UserDto(val id: String, val email: String, val fullName: String, val role: String, val avatarUrl: String? = null, val employeeId: String? = null, val permissions: List<String> = emptyList())
 @Serializable data class CompanyDto(val id: String, val name: String, val email: String, val logoUrl: String? = null)
 @Serializable data class DepartmentDto(val id: String, val name: String, val code: String)
 @Serializable data class DesignationDto(val id: String, val title: String, val departmentId: String)
@@ -185,5 +185,90 @@ data class AssetReturnRequest(
 data class AssetIssueRequest(
     val issueDescription: String,
     val severity: String = "MEDIUM"
+)
+
+@Serializable
+data class CompanyRegisterData(
+    val name: String,
+    val email: String,
+    val phone: String? = null,
+    val address: String? = null,
+    val industry: String = "Software & Technology",
+    val size: String = "11-50 employees",
+    val workspaceSlug: String? = null
+)
+
+@Serializable
+data class AdminRegisterData(
+    val fullName: String,
+    val email: String,
+    val password: String
+)
+
+@Serializable
+data class RegisterCompanyRequest(
+    val companyData: CompanyRegisterData,
+    val adminData: AdminRegisterData,
+    val plan: String = "STARTER",
+    val paymentMode: String = "TRIAL_AUTOPAY"
+)
+
+@Serializable
+data class RegisterCompanyResponse(
+    val company: CompanyDto
+)
+
+@Serializable
+data class SubscriptionPlanInfoDto(
+    val code: String,
+    val name: String,
+    val monthlyPrice: Double = 0.0,
+    val yearlyPrice: Double? = null,
+    val billingCycle: String? = "monthly",
+    val description: String = "",
+    val features: List<String> = emptyList()
+)
+
+@Serializable
+data class SubscriptionStatusDto(
+    val status: String,
+    val plan: SubscriptionPlanInfoDto,
+    val isActive: Boolean = true,
+    val isInGracePeriod: Boolean = false,
+    val daysRemaining: Int? = null,
+    val currentPeriodEnd: String? = null,
+    val trialEndsAt: String? = null,
+    val cancelAtPeriodEnd: Boolean = false
+)
+
+@Serializable
+data class SubscriptionPlanDto(
+    val id: String,
+    val code: String,
+    val name: String,
+    val description: String,
+    val price: Double,
+    val yearlyPrice: Double? = null,
+    val currency: String = "INR",
+    val billingCycle: String = "monthly",
+    val features: List<String> = emptyList()
+)
+
+@Serializable
+data class RbacUserDto(
+    val id: String,
+    val fullName: String,
+    val email: String,
+    val role: String
+)
+
+@Serializable
+data class RbacConfigDto(
+    val users: List<RbacUserDto> = emptyList()
+)
+
+@Serializable
+data class UpdateUserRoleRequest(
+    val role: String
 )
 

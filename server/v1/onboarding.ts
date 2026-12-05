@@ -7,6 +7,7 @@ import multer from 'multer';
 import { z } from 'zod';
 import { createOpaqueToken, deliverOnboardingEmail } from './email.js';
 import { getStorageService, assertValidStorageKey } from './storage/storageService.js';
+import { assertEmployeeSeatAvailable } from './subscription/subscriptionManager.js';
 
 type Req = Request & {
   auth?: { id: string; companyId: string; role: string; permissions: string[] };
@@ -315,6 +316,7 @@ export function createOnboardingRouter(prisma: PrismaClient, authenticate: Reque
       const additional = additionalSchema.parse(draft.additionalDetails);
       if (face.required && face.status !== 'REGISTERED') return fail(res, 409, 'FACE_ENROLLMENT_REQUIRED', 'Face registration is mandatory before onboarding can be completed.');
       const companyId = req.auth!.companyId;
+      await assertEmployeeSeatAvailable(prisma, companyId);
 
       for (const doc of documents) {
         try {
@@ -432,6 +434,7 @@ export function createOnboardingRouter(prisma: PrismaClient, authenticate: Reque
   router.get('/employees/:employeeId/onboarding-record', authenticate, manage, async (req: Req, res, next) => {
     try {
       const companyId = req.auth!.companyId;
+      await assertEmployeeSeatAvailable(prisma, companyId);
       const employee = await prisma.employee.findFirst({
         where: { id: String(req.params.employeeId), companyId },
         include: {
@@ -519,6 +522,7 @@ export function createOnboardingRouter(prisma: PrismaClient, authenticate: Reque
   router.put('/employees/:employeeId/onboarding-record/:section', authenticate, manage, async (req: Req, res, next) => {
     try {
       const companyId = req.auth!.companyId;
+      await assertEmployeeSeatAvailable(prisma, companyId);
       const employeeId = String(req.params.employeeId);
       const section = String(req.params.section) as keyof typeof sectionConfig;
       const config = sectionConfig[section];

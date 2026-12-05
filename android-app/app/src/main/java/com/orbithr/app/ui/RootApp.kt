@@ -32,8 +32,11 @@ import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.orbithr.app.SessionState
 import com.orbithr.app.core.model.AttendanceVerificationResult
+import com.orbithr.app.core.model.AdminRegisterData
+import com.orbithr.app.core.model.CompanyRegisterData
 import com.orbithr.app.core.model.MeDto
 import com.orbithr.app.core.model.AndroidReleaseDto
+import com.orbithr.app.core.model.RegisterCompanyRequest
 
 import com.orbithr.app.UpdateState
 
@@ -42,6 +45,7 @@ fun RootApp(
     state: SessionState,
     error: String?,
     login: (String, String, String?) -> Unit,
+    registerCompany: (RegisterCompanyRequest, (String?) -> Unit) -> Unit,
     logout: () -> Unit,
     verifyAttendance: (String, (AttendanceVerificationResult) -> Unit) -> Unit,
     availableUpdate: AndroidReleaseDto?,
@@ -60,7 +64,7 @@ fun RootApp(
 ) {
     when (state) {
         SessionState.Loading -> OrbitSplash()
-        SessionState.SignedOut -> LoginScreen(error, login, recoveryMessage, forgotPassword, activateAccount, resetPassword, clearRecoveryMessage)
+        SessionState.SignedOut -> LoginScreen(error, login, registerCompany, recoveryMessage, forgotPassword, activateAccount, resetPassword, clearRecoveryMessage)
         is SessionState.SignedIn -> SignedInApp(state.me, logout, verifyAttendance, notificationRoute, notificationRouteConsumed)
     }
 
@@ -190,12 +194,13 @@ private fun OrbitSplash() {
 }
 
 @Composable
-private fun LoginScreen(error: String?, login: (String, String, String?) -> Unit,recoveryMessage:String?,forgotPassword:(String)->Unit,activateAccount:(String,String)->Unit,resetPassword:(String,String)->Unit,clearRecoveryMessage:()->Unit) {
+private fun LoginScreen(error: String?, login: (String, String, String?) -> Unit, registerCompany: (RegisterCompanyRequest, (String?) -> Unit) -> Unit, recoveryMessage:String?,forgotPassword:(String)->Unit,activateAccount:(String,String)->Unit,resetPassword:(String,String)->Unit,clearRecoveryMessage:()->Unit) {
     var email by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var mfaCode by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
     var recoveryMode by remember{mutableStateOf<String?>(null)}
+    var showRegisterDialog by remember { mutableStateOf(false) }
     OrbitBackground {
         Column(
             Modifier
@@ -284,6 +289,15 @@ private fun LoginScreen(error: String?, login: (String, String, String?) -> Unit
                     TextButton(onClick={recoveryMode="FORGOT"}){Text("Forgot password?")}
                     TextButton(onClick={recoveryMode="ACTIVATE"}){Text("Activate account")}
                 }
+                OutlinedButton(
+                    onClick = { showRegisterDialog = true },
+                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    shape = RoundedCornerShape(18.dp),
+                ) {
+                    Icon(Icons.Outlined.Business, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Register New Company Workspace")
+                }
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Outlined.Lock, null, tint = OrbitMint, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
@@ -293,6 +307,135 @@ private fun LoginScreen(error: String?, login: (String, String, String?) -> Unit
         }
     }
     recoveryMode?.let{mode->RecoveryDialog(mode,recoveryMessage,{recoveryMode=null;clearRecoveryMessage()},forgotPassword,activateAccount,resetPassword)}
+    if (showRegisterDialog) {
+        RegisterCompanyDialog(
+            dismiss = { showRegisterDialog = false },
+            submit = registerCompany,
+        )
+    }
+}
+
+@Composable
+private fun RegisterCompanyDialog(
+    dismiss: () -> Unit,
+    submit: (RegisterCompanyRequest, (String?) -> Unit) -> Unit,
+) {
+    var step by remember { mutableIntStateOf(0) }
+    var companyName by remember { mutableStateOf("") }
+    var companyEmail by remember { mutableStateOf("") }
+    var phone by remember { mutableStateOf("") }
+    var address by remember { mutableStateOf("") }
+    var adminName by remember { mutableStateOf("") }
+    var adminEmail by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var yearly by remember { mutableStateOf(true) }
+    var tier by remember { mutableStateOf("STARTER") }
+    var busy by remember { mutableStateOf(false) }
+    var err by remember { mutableStateOf<String?>(null) }
+
+    val planCode = if (yearly) "${tier}_YEARLY" else tier
+
+    AlertDialog(
+        onDismissRequest = { if (!busy) dismiss() },
+        shape = RoundedCornerShape(28.dp),
+        title = {
+            Column {
+                Text("Create Company Workspace")
+                Text("Step ${step + 1} of 3 · 14-Day Free Trial", style = MaterialTheme.typography.labelSmall, color = OrbitMuted)
+            }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                when (step) {
+                    0 -> {
+                        OutlinedTextField(companyName, { companyName = it }, Modifier.fillMaxWidth(), label = { Text("Company name *") }, singleLine = true)
+                        OutlinedTextField(companyEmail, { companyEmail = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Official company email *") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                        OutlinedTextField(phone, { phone = it }, Modifier.fillMaxWidth(), label = { Text("Phone number") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                        OutlinedTextField(address, { address = it }, Modifier.fillMaxWidth(), label = { Text("Headquarters address") })
+                    }
+                    1 -> {
+                        OutlinedTextField(adminName, { adminName = it }, Modifier.fillMaxWidth(), label = { Text("Admin full name *") }, singleLine = true)
+                        OutlinedTextField(adminEmail, { adminEmail = it.trim() }, Modifier.fillMaxWidth(), label = { Text("Admin login email *") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email))
+                        OutlinedTextField(password, { password = it }, Modifier.fillMaxWidth(), label = { Text("Password (min 10 chars) *") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                        OutlinedTextField(confirmPassword, { confirmPassword = it }, Modifier.fillMaxWidth(), label = { Text("Confirm password *") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+                    }
+                    else -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = !yearly, onClick = { yearly = false }, label = { Text("Monthly") })
+                            FilterChip(selected = yearly, onClick = { yearly = true }, label = { Text("Yearly (20% OFF)") })
+                        }
+                        listOf(
+                            Triple("STARTER", "Starter · Up to 25 staff", if (yearly) "₹3,199/yr" else "₹299/mo"),
+                            Triple("GROWTH", "Growth · Up to 100 staff", if (yearly) "₹7,999/yr" else "₹799/mo"),
+                            Triple("BUSINESS", "Business · Unlimited staff", if (yearly) "₹11,999/yr" else "₹1,199/mo"),
+                        ).forEach { (code, label, price) ->
+                            FilterChip(
+                                selected = tier == code,
+                                onClick = { tier = code },
+                                label = { Text("$label — $price") },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Text("Includes pre-seeded departments, designations, salary template, leave policies (Annual, Sick, Casual) & 14-day free trial.", style = MaterialTheme.typography.bodySmall, color = OrbitMuted)
+                    }
+                }
+                err?.let { Text(it, color = OrbitRose, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !busy,
+                onClick = {
+                    err = null
+                    when (step) {
+                        0 -> {
+                            if (companyName.trim().length < 2) { err = "Enter company name (min 2 chars)."; return@Button }
+                            if (!companyEmail.contains('@')) { err = "Enter a valid company email."; return@Button }
+                            step = 1
+                        }
+                        1 -> {
+                            if (adminName.trim().length < 2) { err = "Enter admin full name."; return@Button }
+                            if (!adminEmail.contains('@')) { err = "Enter a valid admin email."; return@Button }
+                            if (password.length < 10) { err = "Password must be at least 10 characters."; return@Button }
+                            if (password != confirmPassword) { err = "Passwords do not match."; return@Button }
+                            step = 2
+                        }
+                        else -> {
+                            busy = true
+                            submit(
+                                RegisterCompanyRequest(
+                                    companyData = CompanyRegisterData(
+                                        name = companyName.trim(),
+                                        email = companyEmail.trim(),
+                                        phone = phone.trim().ifBlank { null },
+                                        address = address.trim().ifBlank { null },
+                                    ),
+                                    adminData = AdminRegisterData(
+                                        fullName = adminName.trim(),
+                                        email = adminEmail.trim(),
+                                        password = password,
+                                    ),
+                                    plan = planCode,
+                                    paymentMode = "TRIAL_AUTOPAY",
+                                ),
+                            ) { failure ->
+                                busy = false
+                                if (failure != null) err = failure else dismiss()
+                            }
+                        }
+                    }
+                },
+            ) {
+                Text(if (busy) "Provisioning..." else if (step < 2) "Next" else "Launch Workspace")
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = { err = null; if (step > 0) step-- else dismiss() }) {
+                Text(if (step > 0) "Back" else "Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -400,20 +543,23 @@ private fun SignedInApp(me: MeDto, logout: () -> Unit, verifyAttendance: (String
                         approvals = { nav.navigate("approvals") },
                     )
                 }
-                composable("attendance") { AttendanceScreen(verifyAttendance) }
-                composable("leave") { LeaveScreen() }
+                composable("attendance") { AttendanceScreen(verifyAttendance, hasEmployeeProfile = me.employee != null) }
+                composable("leave") { LeaveScreen(hasEmployeeProfile = me.employee != null) }
                 composable("pay") {
                     PayslipScreen(
+                        hasEmployeeProfile = me.employee != null,
                         onViewPdf = { title, type, id ->
                             val encodedTitle = java.net.URLEncoder.encode(title, "UTF-8")
                             nav.navigate("pdf-viewer/$type/$id?title=$encodedTitle")
                         }
                     )
                 }
-                composable("more") { MoreScreen(me, logout, { nav.navigate("expenses") }, { nav.navigate("employees") }, { nav.navigate("attendanceRequests") }, { nav.navigate("approvals") }, { nav.navigate("notifications") }, { nav.navigate("workspace") }, { nav.navigate("payrollAdmin") }, { nav.navigate("profile") }, { nav.navigate("company") }, { nav.navigate("security") }, { nav.navigate("operations") }, { nav.navigate("settings") }, { nav.navigate("my-assets") }) }
-                composable("expenses") { ExpenseScreen(back = { nav.popBackStack() }) }
+                composable("more") { MoreScreen(me, logout, { nav.navigate("expenses") }, { nav.navigate("employees") }, { nav.navigate("attendanceRequests") }, { nav.navigate("approvals") }, { nav.navigate("notifications") }, { nav.navigate("workspace") }, { nav.navigate("payrollAdmin") }, { nav.navigate("profile") }, { nav.navigate("company") }, { nav.navigate("security") }, { nav.navigate("operations") }, { nav.navigate("settings") }, { nav.navigate("my-assets") }, { nav.navigate("billing") }, { nav.navigate("roles") }) }
+                composable("expenses") { ExpenseScreen(back = { nav.popBackStack() }, hasEmployeeProfile = me.employee != null) }
                 composable("employees") { EmployeeScreen(back = { nav.popBackStack() }, canManage = "employee.manage" in me.user.permissions) }
-                composable("attendanceRequests") { AttendanceRequestsScreen(back = { nav.popBackStack() }) }
+                composable("attendanceRequests") { AttendanceRequestsScreen(back = { nav.popBackStack() }, hasEmployeeProfile = me.employee != null) }
+                composable("billing") { SubscriptionScreen(me, back = { nav.popBackStack() }) }
+                composable("roles") { UserRolesScreen(me, back = { nav.popBackStack() }) }
                 composable("approvals") { ApprovalInboxScreen(back = { nav.popBackStack() }) }
                 composable("notifications") { NotificationCenterScreen(back = { nav.popBackStack() }) }
                 composable("workspace") { EmployeeHubScreen(back = { nav.popBackStack() }) }

@@ -14,7 +14,7 @@ import { AuthShowcase } from '../../components/AuthShowcase';
 interface RegisterCompanyPageProps {
   onNavigateToLogin: () => void;
   onNavigateToLanding: () => void;
-  onRegistrationComplete: () => void;
+  onRegistrationComplete: (initialView?: 'dashboard' | 'billing') => void;
 }
 
 export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
@@ -41,16 +41,44 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
   const [confirmPassword, setConfirmPassword] = useState<string>('');
 
   // Step 3: Plan & Workspace details
-  const [selectedPlan, setSelectedPlan] = useState<'STARTER' | 'GROWTH' | 'BUSINESS' | 'ENTERPRISE'>('STARTER');
+  const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>(() => {
+    try {
+      const pre = sessionStorage.getItem('orbithr:preselected_plan');
+      if (pre && pre.endsWith('_YEARLY')) return 'yearly';
+    } catch {}
+    return 'yearly';
+  });
+
+  const [selectedTier, setSelectedTier] = useState<'STARTER' | 'GROWTH' | 'BUSINESS'>(() => {
+    try {
+      const pre = sessionStorage.getItem('orbithr:preselected_plan');
+      if (pre?.startsWith('BUSINESS')) return 'BUSINESS';
+      if (pre?.startsWith('GROWTH')) return 'GROWTH';
+    } catch {}
+    return 'STARTER';
+  });
+
+  const selectedPlan = (billingCycle === 'yearly' ? `${selectedTier}_YEARLY` : selectedTier) as
+    | 'STARTER'
+    | 'GROWTH'
+    | 'BUSINESS'
+    | 'STARTER_YEARLY'
+    | 'GROWTH_YEARLY'
+    | 'BUSINESS_YEARLY';
+
   const [workspaceSlug, setWorkspaceSlug] = useState<string>('');
   const [paymentMode, setPaymentMode] = useState<'TRIAL_AUTOPAY' | 'PAY_NOW'>('TRIAL_AUTOPAY');
   const [checkoutError, setCheckoutError] = useState<string | null>(null);
+  const [stepError, setStepError] = useState<string | null>(null);
 
   const planPrices: Record<string, number> = {
     STARTER: 299,
     GROWTH: 799,
     BUSINESS: 1199,
     ENTERPRISE: 1199,
+    STARTER_YEARLY: 3199,
+    GROWTH_YEARLY: 7999,
+    BUSINESS_YEARLY: 11999,
   };
 
   const trialEndDateStr = (() => {
@@ -64,28 +92,68 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
     setWorkspaceSlug(val.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-'));
   };
 
+  const isValidEmail = (email: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+
+  const handleStep1Next = () => {
+    if (companyName.trim().length < 2) {
+      setStepError('Please enter your company name (at least 2 characters).');
+      return;
+    }
+    if (!isValidEmail(companyEmail)) {
+      setStepError('Please enter a valid official company email address.');
+      return;
+    }
+    setStepError(null);
+    setCurrentStep(2);
+  };
+
+  const handleStep2Next = () => {
+    if (adminName.trim().length < 2) {
+      setStepError('Please enter the administrator full name.');
+      return;
+    }
+    if (!isValidEmail(adminEmail)) {
+      setStepError('Please enter a valid administrator login email.');
+      return;
+    }
+    if (password.length < 10) {
+      setStepError('Administrator password must contain at least 10 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setStepError('Password and Confirm Password do not match.');
+      return;
+    }
+    setStepError(null);
+    setCurrentStep(3);
+  };
+
   const handleCompleteRegistration = async () => {
     setIsSubmitting(true);
     setCheckoutError(null);
+    setStepError(null);
 
     try {
       const regResult = await registerCompany(
         {
-          name: companyName || 'My Enterprise Corp',
-          email: companyEmail || adminEmail,
-          phone: phone,
-          address: address,
+          name: companyName.trim(),
+          email: (companyEmail || adminEmail).trim(),
+          phone: phone.trim(),
+          address: address.trim(),
           industry: industry,
           size: size,
-        },
+          workspaceSlug: workspaceSlug.trim() || undefined,
+        } as any,
         {
-          fullName: adminName || 'Admin User',
-          email: adminEmail,
+          fullName: adminName.trim(),
+          email: adminEmail.trim(),
           password,
         },
         selectedPlan,
         { paymentMode }
       );
+
+      let needsBillingCompletion = false;
 
       // Open Razorpay Checkout modal for UPI Autopay mandate or instant payment
       if (regResult?.checkout?.subscriptionId || regResult?.checkout?.orderId) {
@@ -96,10 +164,12 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
             key: checkoutOpts.keyId,
             subscription_id: checkoutOpts.subscriptionId,
             order_id: checkoutOpts.orderId,
+            amount: checkoutOpts.orderId ? checkoutOpts.amount : undefined,
+            currency: checkoutOpts.currency || 'INR',
             name: 'OrbitHR',
             description: isTrial
               ? `${checkoutOpts.planName} - 14-Day Free Trial (UPI Autopay)`
-              : `${checkoutOpts.planName} Monthly Subscription`,
+              : `${checkoutOpts.planName} Subscription`,
             prefill: {
               name: adminName,
               email: adminEmail,
@@ -120,12 +190,16 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
           });
         } catch (checkoutErr: any) {
           console.warn('[REGISTRATION_CHECKOUT_DISMISSED]', checkoutErr?.message);
-          // User closed checkout modal; workspace remains active under 14-day trial
+          if (paymentMode === 'PAY_NOW') {
+            needsBillingCompletion = true;
+          }
         }
+      } else if (paymentMode === 'PAY_NOW') {
+        needsBillingCompletion = true;
       }
 
       setIsSubmitting(false);
-      onRegistrationComplete();
+      onRegistrationComplete(needsBillingCompletion ? 'billing' : 'dashboard');
     } catch (err: any) {
       setIsSubmitting(false);
       setCheckoutError(err?.message || 'Failed to complete registration.');
@@ -300,11 +374,18 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
                 </div>
               </div>
 
+              {stepError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{stepError}</span>
+                </div>
+              )}
+
               <div className="pt-4 flex justify-end">
                 <button
                   type="button"
-                  onClick={() => setCurrentStep(2)}
-                  disabled={!companyName}
+                  onClick={handleStep1Next}
+                  disabled={!companyName.trim() || !companyEmail.trim()}
                   className="px-6 py-2.5 bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center space-x-1.5 shadow-md shadow-brand-500/20"
                 >
                   <span>Next: Admin Account</span>
@@ -384,10 +465,17 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
                 </div>
               </div>
 
+              {stepError && (
+                <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center space-x-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{stepError}</span>
+                </div>
+              )}
+
               <div className="pt-4 flex items-center justify-between">
                 <button
                   type="button"
-                  onClick={() => setCurrentStep(1)}
+                  onClick={() => { setStepError(null); setCurrentStep(1); }}
                   className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl font-medium flex items-center space-x-1.5"
                 >
                   <ArrowLeft className="w-4 h-4" />
@@ -396,8 +484,8 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setCurrentStep(3)}
-                  disabled={!adminName || !adminEmail}
+                  onClick={handleStep2Next}
+                  disabled={!adminName.trim() || !adminEmail.trim() || !password || !confirmPassword}
                   className="px-6 py-2.5 bg-gradient-to-r from-brand-500 to-indigo-600 hover:from-brand-600 hover:to-indigo-700 disabled:opacity-50 text-white rounded-xl font-bold flex items-center space-x-1.5 shadow-md shadow-brand-500/20"
                 >
                   <span>Next: Plan & Subdomain</span>
@@ -433,25 +521,69 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
 
               {/* Plan Choice Cards */}
               <div>
-                <label className="block text-slate-300 font-medium mb-2">Select Subscription Plan</label>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-slate-300 font-medium">Select Subscription Plan</label>
+                  <div className="inline-flex items-center bg-slate-800 p-0.5 rounded-lg border border-slate-700">
+                    <button
+                      type="button"
+                      onClick={() => setBillingCycle('monthly')}
+                      className={`px-3 py-1 text-[11px] rounded-md font-semibold transition-all ${
+                        billingCycle === 'monthly' ? 'bg-brand-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      Monthly
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBillingCycle('yearly')}
+                      className={`px-3 py-1 text-[11px] rounded-md font-semibold transition-all flex items-center gap-1.5 ${
+                        billingCycle === 'yearly' ? 'bg-brand-600 text-white shadow' : 'text-slate-400 hover:text-white'
+                      }`}
+                    >
+                      <span>Yearly</span>
+                      <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1 rounded border border-emerald-500/40 font-bold">
+                        20% OFF
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-3 gap-3">
+                  {/* Starter */}
                   <div
-                    onClick={() => setSelectedPlan('STARTER')}
+                    onClick={() => setSelectedTier('STARTER')}
                     className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                      selectedPlan === 'STARTER'
+                      selectedTier === 'STARTER'
                         ? 'bg-brand-500/15 border-brand-500 ring-1 ring-brand-500/50'
                         : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800'
                     }`}
                   >
-                    <div className="font-bold text-white">Starter</div>
-                    <div className="text-brand-300 font-mono font-bold mt-1">₹299<span className="text-[10px] text-slate-400 font-normal">/mo</span></div>
+                    <div className="font-bold text-white flex items-center justify-between">
+                      <span>Starter</span>
+                      {billingCycle === 'yearly' && (
+                        <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1 rounded font-bold">
+                          -20%
+                        </span>
+                      )}
+                    </div>
+                    {billingCycle === 'monthly' ? (
+                      <div className="text-brand-300 font-mono font-bold mt-1">
+                        ₹299<span className="text-[10px] text-slate-400 font-normal">/mo</span>
+                      </div>
+                    ) : (
+                      <div className="text-brand-300 font-mono font-bold mt-1">
+                        ₹3,199<span className="text-[10px] text-slate-400 font-normal">/yr</span>
+                        <div className="text-[9px] text-slate-400 font-normal"><del>₹3,999</del> (~₹266/mo)</div>
+                      </div>
+                    )}
                     <div className="text-[10px] text-slate-400 mt-1">Up to 25 staff</div>
                   </div>
 
+                  {/* Growth */}
                   <div
-                    onClick={() => setSelectedPlan('GROWTH')}
+                    onClick={() => setSelectedTier('GROWTH')}
                     className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                      selectedPlan === 'GROWTH'
+                      selectedTier === 'GROWTH'
                         ? 'bg-brand-500/15 border-brand-500 ring-1 ring-brand-500/50'
                         : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800'
                     }`}
@@ -460,20 +592,46 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
                       <span>Growth</span>
                       <span className="text-[9px] bg-brand-500 text-white px-1 rounded font-bold">TOP</span>
                     </div>
-                    <div className="text-brand-300 font-mono font-bold mt-1">₹799<span className="text-[10px] text-slate-400 font-normal">/mo</span></div>
+                    {billingCycle === 'monthly' ? (
+                      <div className="text-brand-300 font-mono font-bold mt-1">
+                        ₹799<span className="text-[10px] text-slate-400 font-normal">/mo</span>
+                      </div>
+                    ) : (
+                      <div className="text-brand-300 font-mono font-bold mt-1">
+                        ₹7,999<span className="text-[10px] text-slate-400 font-normal">/yr</span>
+                        <div className="text-[9px] text-slate-400 font-normal"><del>₹9,999</del> (~₹666/mo)</div>
+                      </div>
+                    )}
                     <div className="text-[10px] text-slate-400 mt-1">Up to 100 staff</div>
                   </div>
 
+                  {/* Business */}
                   <div
-                    onClick={() => setSelectedPlan('BUSINESS')}
+                    onClick={() => setSelectedTier('BUSINESS')}
                     className={`p-3.5 rounded-xl border cursor-pointer transition-all ${
-                      selectedPlan === 'BUSINESS'
+                      selectedTier === 'BUSINESS'
                         ? 'bg-brand-500/15 border-brand-500 ring-1 ring-brand-500/50'
                         : 'bg-slate-800/60 border-slate-700/60 hover:bg-slate-800'
                     }`}
                   >
-                    <div className="font-bold text-white">Business</div>
-                    <div className="text-brand-300 font-mono font-bold mt-1">₹1,199<span className="text-[10px] text-slate-400 font-normal">/mo</span></div>
+                    <div className="font-bold text-white flex items-center justify-between">
+                      <span>Business</span>
+                      {billingCycle === 'yearly' && (
+                        <span className="text-[9px] bg-emerald-500/20 text-emerald-300 px-1 rounded font-bold">
+                          -20%
+                        </span>
+                      )}
+                    </div>
+                    {billingCycle === 'monthly' ? (
+                      <div className="text-brand-300 font-mono font-bold mt-1">
+                        ₹1,199<span className="text-[10px] text-slate-400 font-normal">/mo</span>
+                      </div>
+                    ) : (
+                      <div className="text-brand-300 font-mono font-bold mt-1">
+                        ₹11,999<span className="text-[10px] text-slate-400 font-normal">/yr</span>
+                        <div className="text-[9px] text-slate-400 font-normal"><del>₹14,999</del> (~₹999/mo)</div>
+                      </div>
+                    )}
                     <div className="text-[10px] text-slate-400 mt-1">Unlimited staff</div>
                   </div>
                 </div>
@@ -523,10 +681,15 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
                       </span>
                     </div>
                     <div className="text-brand-300 font-semibold text-xs mt-1.5">
-                      ₹{planPrices[selectedPlan] || 299}<span className="text-[10px] text-slate-400 font-normal"> today</span>
+                      ₹{planPrices[selectedPlan]?.toLocaleString('en-IN') || '299'}
+                      <span className="text-[10px] text-slate-400 font-normal">
+                        {' '}{billingCycle === 'yearly' ? 'today (covers 1 full year)' : 'today (covers month 1)'}
+                      </span>
                     </div>
                     <p className="text-[10px] text-slate-400 mt-1 leading-snug">
-                      Pay month 1 now. Automatically renews monthly via Razorpay.
+                      {billingCycle === 'yearly'
+                        ? 'Pay annual license upfront with 20% launch discount. Renews yearly via Razorpay.'
+                        : 'Pay month 1 now. Automatically renews monthly via Razorpay.'}
                     </p>
                   </div>
                 </div>

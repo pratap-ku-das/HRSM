@@ -247,6 +247,7 @@ export const api = {
   createAccessRole: async (body: { name: string; code: string; description?: string; permissionIds: string[] }) => (await fetchJSON<ApiEnvelope<unknown>>(`${API_BASE}/v1/rbac/roles`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` }, body: JSON.stringify(body) })).data,
   createAccessGrant: async (body: { userId: string; roleId: string; scope: PermissionScope; scopeEntityId?: string; expiresAt?: string }) => (await fetchJSON<ApiEnvelope<unknown>>(`${API_BASE}/v1/rbac/grants`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` }, body: JSON.stringify(body) })).data,
   revokeAccessGrant: async (id: string) => (await fetchJSON<ApiEnvelope<{ revoked: boolean }>>(`${API_BASE}/v1/rbac/grants/${id}`, { method: 'DELETE', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
+  updateUserRoleV1: async (userId: string, role: string) => (await fetchJSON<ApiEnvelope<{ id: string; fullName: string; email: string; role: string }>>(`${API_BASE}/v1/rbac/users/${userId}/role`, { method: 'PATCH', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` }, body: JSON.stringify({ role }) })).data,
   getWorkflowDefinitions: async () => (await fetchJSON<ApiEnvelope<WorkflowDefinition[]>>(`${API_BASE}/v1/workflows/definitions`, { headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
   createWorkflowDefinition: async (body: { module: WorkflowModule; name: string; code: string; steps: Array<{ name: string; approverType: string; approverReference?: string; minimumApprovals: number; slaHours?: number }> }) => (await fetchJSON<ApiEnvelope<WorkflowDefinition>>(`${API_BASE}/v1/workflows/definitions`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` }, body: JSON.stringify(body) })).data,
   activateWorkflowDefinition: async (id: string) => (await fetchJSON<ApiEnvelope<{ activated: boolean }>>(`${API_BASE}/v1/workflows/definitions/${id}/activate`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
@@ -954,7 +955,14 @@ export const api = {
     })).data,
 
   initiateSubscriptionCheckout: async (
-    planCode: 'STARTER' | 'GROWTH' | 'BUSINESS',
+    planCode:
+      | 'STARTER'
+      | 'GROWTH'
+      | 'BUSINESS'
+      | 'STARTER_YEARLY'
+      | 'GROWTH_YEARLY'
+      | 'BUSINESS_YEARLY'
+      | string,
     options?: { withTrial?: boolean; trialDays?: number }
   ): Promise<any> =>
     (await fetchJSON<ApiEnvelope<any>>(`${API_BASE}/v1/subscription/checkout`, {

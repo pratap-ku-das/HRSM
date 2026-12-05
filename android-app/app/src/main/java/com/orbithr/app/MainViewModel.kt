@@ -6,6 +6,7 @@ import com.orbithr.app.core.data.OrbitRepository
 import com.orbithr.app.core.data.userMessage
 import com.orbithr.app.core.model.MeDto
 import com.orbithr.app.core.model.AndroidReleaseDto
+import com.orbithr.app.core.model.RegisterCompanyRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -105,6 +106,18 @@ sealed interface UpdateState {
     }
 
     fun login(email: String, password: String, mfaCode:String?) = viewModelScope.launch { _error.value = null; _state.value = SessionState.Loading; runCatching { repository.login(email, password, mfaCode) }.onSuccess { _state.value = SessionState.SignedIn(it) }.onFailure { _error.value = it.userMessage(); _state.value = SessionState.SignedOut } }
+    fun registerCompany(request: RegisterCompanyRequest, onDone: (String?) -> Unit) = viewModelScope.launch {
+        _error.value = null
+        runCatching {
+            repository.registerCompany(request)
+            repository.login(request.adminData.email, request.adminData.password, null)
+        }.onSuccess { me ->
+            _state.value = SessionState.SignedIn(me)
+            onDone(null)
+        }.onFailure { err ->
+            onDone(err.userMessage())
+        }
+    }
     fun logout() = viewModelScope.launch { repository.logout(); _state.value = SessionState.SignedOut }
     fun forgotPassword(email:String)=viewModelScope.launch{runCatching{repository.forgotPassword(email)}.onSuccess{_recoveryMessage.value="If the account exists, a password-reset email has been queued."}.onFailure{_recoveryMessage.value=it.userMessage()}}
     fun activateAccount(token:String,password:String)=viewModelScope.launch{runCatching{repository.activateAccount(token,password)}.onSuccess{_recoveryMessage.value="Account activated. You can sign in now."}.onFailure{_recoveryMessage.value=it.userMessage()}}

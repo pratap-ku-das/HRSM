@@ -15,7 +15,15 @@ interface AuthContextType {
   registerCompany: (
     companyData: Partial<Company>,
     adminData: Partial<User> & { password?: string },
-    plan: 'STARTER' | 'GROWTH' | 'BUSINESS' | 'ENTERPRISE',
+    plan:
+      | 'STARTER'
+      | 'GROWTH'
+      | 'BUSINESS'
+      | 'ENTERPRISE'
+      | 'STARTER_YEARLY'
+      | 'GROWTH_YEARLY'
+      | 'BUSINESS_YEARLY'
+      | string,
     options?: { paymentMode?: 'TRIAL_AUTOPAY' | 'PAY_NOW' }
   ) => Promise<{ company: Company; user: User; settings: CompanySettings; checkout?: any; subscription?: any }>;
   switchCompany: (companyId: string) => void;
@@ -35,7 +43,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const me = (await api.getMeV1()).data;
     setCurrentUser(me.user);
     setCurrentCompany(me.company);
-    setSettings(await api.getWorkspaceSettingsV1());
+    setSettings(await api.getWorkspaceSettingsV1().catch(() => null));
   };
   const clearSession = () => { api.clearV1Session(); setCurrentUser(null); setCurrentCompany(null); setSettings(null); };
   useEffect(() => {

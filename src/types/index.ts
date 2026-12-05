@@ -37,14 +37,26 @@ export type SubscriptionStatus =
   | 'COMPLETED'
   | 'PENDING';
 
+export type SubscriptionPlanCode =
+  | 'STARTER'
+  | 'GROWTH'
+  | 'BUSINESS'
+  | 'STARTER_YEARLY'
+  | 'GROWTH_YEARLY'
+  | 'BUSINESS_YEARLY';
+
 export interface SubscriptionPlan {
   id: string;
-  code: 'STARTER' | 'GROWTH' | 'BUSINESS';
+  code: SubscriptionPlanCode | string;
   name: string;
   description: string;
   price: number;
+  yearlyPrice?: number;
+  originalPrice?: number;
+  discountPercent?: number;
+  offerTag?: string;
   currency: string;
-  billingCycle: string;
+  billingCycle: 'monthly' | 'yearly' | string;
   features: string[];
 }
 
@@ -54,6 +66,11 @@ export interface SubscriptionStatusOverview {
     code: string;
     name: string;
     monthlyPrice: number;
+    yearlyPrice?: number;
+    originalPrice?: number;
+    discountPercent?: number;
+    offerTag?: string;
+    billingCycle?: string;
     description: string;
     features: string[];
   };

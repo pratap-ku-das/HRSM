@@ -1,10 +1,23 @@
 import crypto from 'node:crypto';
 import Razorpay from 'razorpay';
 
+export type SubscriptionPlanCode =
+  | 'STARTER'
+  | 'GROWTH'
+  | 'BUSINESS'
+  | 'STARTER_YEARLY'
+  | 'GROWTH_YEARLY'
+  | 'BUSINESS_YEARLY';
+
 export interface RazorpayPlanConfig {
-  code: 'STARTER' | 'GROWTH' | 'BUSINESS';
+  code: SubscriptionPlanCode | string;
   name: string;
-  monthlyPrice: number; // in INR
+  monthlyPrice: number; // in INR (effective monthly price)
+  yearlyPrice?: number; // total annual price in INR
+  originalPrice?: number; // pre-discount price in INR
+  discountPercent?: number; // discount percentage e.g. 20
+  offerTag?: string; // e.g. "Limited Time 20% Launch Offer"
+  billingCycle: 'monthly' | 'yearly';
   razorpayPlanId?: string;
   description: string;
   features: string[];
@@ -15,6 +28,7 @@ export const OFFICIAL_PLANS: Record<string, RazorpayPlanConfig> = {
     code: 'STARTER',
     name: 'Starter',
     monthlyPrice: 299,
+    billingCycle: 'monthly',
     razorpayPlanId: 'plan_TuuMdHpeaiEYC5',
     description: 'Ideal for early-stage companies streamlining core people operations.',
     features: [
@@ -30,6 +44,7 @@ export const OFFICIAL_PLANS: Record<string, RazorpayPlanConfig> = {
     code: 'GROWTH',
     name: 'Growth',
     monthlyPrice: 799,
+    billingCycle: 'monthly',
     razorpayPlanId: 'plan_TuuMdUMEYueayb',
     description: 'Complete workforce administration, automation, and compliance for expanding teams.',
     features: [
@@ -46,11 +61,81 @@ export const OFFICIAL_PLANS: Record<string, RazorpayPlanConfig> = {
     code: 'BUSINESS',
     name: 'Business',
     monthlyPrice: 1199,
+    billingCycle: 'monthly',
     razorpayPlanId: 'plan_TuuMdgt8dsZOyu',
     description: 'Advanced governance, audit trails, and multi-branch management for enterprises.',
     features: [
       'Unlimited employees',
       'Everything in Growth',
+      'SOC-2 Compliant System & Audit Trails',
+      'Multi-Location Branches & Cost Centers',
+      'Performance Review & OKR Cycles',
+      'Statutory Compliance Reminders & Automation',
+      'Dedicated Account Manager & 24/7 SLA'
+    ]
+  },
+  STARTER_YEARLY: {
+    code: 'STARTER_YEARLY',
+    name: 'Starter Annual',
+    monthlyPrice: 266, // ~₹3,199 / 12
+    yearlyPrice: 3199,
+    originalPrice: 3999,
+    discountPercent: 20,
+    offerTag: 'Limited Time 20% Launch Offer',
+    billingCycle: 'yearly',
+    razorpayPlanId: 'plan_U8MZuQvBsfnoHT',
+    description: 'Annual workforce management with limited-time 20% launch discount (Save ₹800).',
+    features: [
+      'Up to 25 employees',
+      'Everything in Starter Monthly',
+      '365 Days Guaranteed Access',
+      'Limited Time 20% Discount (₹3,999 -> ₹3,199/yr)',
+      'Employee Directory & Profile Management',
+      'Attendance & Leave Tracking',
+      'Indian Statutory Payroll (EPF, ESI, TDS)',
+      'Employee Self-Service Mobile & Web',
+      'Standard Support'
+    ]
+  },
+  GROWTH_YEARLY: {
+    code: 'GROWTH_YEARLY',
+    name: 'Growth Annual',
+    monthlyPrice: 666, // ~₹7,999 / 12
+    yearlyPrice: 7999,
+    originalPrice: 9999,
+    discountPercent: 20,
+    offerTag: 'Limited Time 20% Launch Offer',
+    billingCycle: 'yearly',
+    razorpayPlanId: 'plan_U8MZutvs9Z6sNN',
+    description: 'Complete annual workforce administration with limited-time 20% launch discount (Save ₹2,000).',
+    features: [
+      'Up to 100 employees',
+      'Everything in Growth Monthly',
+      '365 Days Guaranteed Access',
+      'Limited Time 20% Discount (₹9,999 -> ₹7,999/yr)',
+      'Face-Auth Attendance & Geofencing',
+      'Multi-Stage Approval Workflows',
+      'Expense Reimbursements & Claims',
+      'Recruitment & Applicant Tracking (ATS)',
+      'Priority Email & Chat Support'
+    ]
+  },
+  BUSINESS_YEARLY: {
+    code: 'BUSINESS_YEARLY',
+    name: 'Business Annual',
+    monthlyPrice: 999, // ~₹11,999 / 12
+    yearlyPrice: 11999,
+    originalPrice: 14999,
+    discountPercent: 20,
+    offerTag: 'Limited Time 20% Launch Offer',
+    billingCycle: 'yearly',
+    razorpayPlanId: 'plan_U8Ma3bZXVieMnw',
+    description: 'Enterprise governance and multi-branch scale with limited-time 20% launch discount (Save ₹3,000).',
+    features: [
+      'Unlimited employees',
+      'Everything in Business Monthly',
+      '365 Days Guaranteed Access',
+      'Limited Time 20% Discount (₹14,999 -> ₹11,999/yr)',
       'SOC-2 Compliant System & Audit Trails',
       'Multi-Location Branches & Cost Centers',
       'Performance Review & OKR Cycles',
@@ -111,6 +196,12 @@ export class RazorpayService {
         ? process.env.RAZORPAY_PLAN_GROWTH?.trim()
         : upper === 'BUSINESS'
         ? process.env.RAZORPAY_PLAN_BUSINESS?.trim()
+        : upper === 'STARTER_YEARLY'
+        ? process.env.RAZORPAY_PLAN_STARTER_YEARLY?.trim()
+        : upper === 'GROWTH_YEARLY'
+        ? process.env.RAZORPAY_PLAN_GROWTH_YEARLY?.trim()
+        : upper === 'BUSINESS_YEARLY'
+        ? process.env.RAZORPAY_PLAN_BUSINESS_YEARLY?.trim()
         : undefined;
 
     if (envVal && envVal.startsWith('plan_')) {

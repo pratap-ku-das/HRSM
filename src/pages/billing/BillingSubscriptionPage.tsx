@@ -53,7 +53,10 @@ export const BillingSubscriptionPage: React.FC = () => {
     loadBillingData();
   }, [loadBillingData]);
 
-  const handleSelectOrUpgradePlan = async (planCode: 'STARTER' | 'GROWTH' | 'BUSINESS') => {
+  const [selectedBillingCycle, setSelectedBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
+
+  const handleSelectOrUpgradePlan = async (tier: 'STARTER' | 'GROWTH' | 'BUSINESS') => {
+    const planCode = selectedBillingCycle === 'yearly' ? `${tier}_YEARLY` : tier;
     try {
       setProcessingPlan(planCode);
       const checkoutData = await api.initiateSubscriptionCheckout(planCode);
@@ -66,13 +69,14 @@ export const BillingSubscriptionPage: React.FC = () => {
         amount: checkoutData.amount,
         currency: checkoutData.currency || 'INR',
         name: 'OrbitHR HRMS',
-        description: `${checkoutData.planName} Monthly Subscription`,
+        description: `${checkoutData.planName} ${selectedBillingCycle === 'yearly' ? 'Annual' : 'Monthly'} Subscription`,
         prefill: {
           name: checkoutData.companyName,
           email: checkoutData.companyEmail,
         },
         notes: {
           planCode: checkoutData.planCode,
+          billingCycle: selectedBillingCycle,
         },
         theme: {
           color: '#4f46e5',
@@ -314,12 +318,27 @@ export const BillingSubscriptionPage: React.FC = () => {
           </div>
 
           <div>
-            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">Monthly Billing</span>
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+              {statusOverview?.plan?.billingCycle === 'yearly' ? 'Annual Billing' : 'Monthly Billing'}
+            </span>
             <div className="text-2xl font-bold font-mono text-white mt-1">
-              ₹{statusOverview?.plan?.monthlyPrice?.toLocaleString('en-IN') || '799'}
-              <span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
+              {statusOverview?.plan?.billingCycle === 'yearly' ? (
+                <>
+                  ₹{(statusOverview?.plan?.yearlyPrice || (statusOverview?.plan?.monthlyPrice ? statusOverview.plan.monthlyPrice : 7999)).toLocaleString('en-IN')}
+                  <span className="text-xs font-normal text-slate-400 font-sans"> / year</span>
+                </>
+              ) : (
+                <>
+                  ₹{(statusOverview?.plan?.monthlyPrice || 799).toLocaleString('en-IN')}
+                  <span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
+                </>
+              )}
             </div>
-            <p className="text-xs text-slate-400 mt-1">Automated recurring billing via Razorpay</p>
+            <p className="text-xs text-slate-400 mt-1">
+              {statusOverview?.plan?.billingCycle === 'yearly'
+                ? 'Annual recurring billing via Razorpay'
+                : 'Automated recurring billing via Razorpay'}
+            </p>
           </div>
 
           <div>
@@ -380,21 +399,52 @@ export const BillingSubscriptionPage: React.FC = () => {
 
       {/* Available Plans Grid */}
       <div>
-        <div className="mb-4">
-          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <Zap className="w-5 h-5 text-brand-400" />
-            OrbitHR Subscription Plans
-          </h2>
-          <p className="text-xs text-slate-400 mt-0.5">
-            Select a plan to activate or switch your subscription. Upgrade or downgrade takes effect immediately.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-6">
+          <div>
+            <h2 className="text-lg font-bold text-white flex items-center gap-2">
+              <Zap className="w-5 h-5 text-brand-400" />
+              OrbitHR Subscription Plans
+            </h2>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Select a plan to activate or switch your subscription. Upgrade or downgrade takes effect immediately.
+            </p>
+          </div>
+
+          {/* Monthly / Yearly Toggle */}
+          <div className="inline-flex items-center bg-slate-900 p-1 rounded-xl border border-slate-800 shadow-inner">
+            <button
+              type="button"
+              onClick={() => setSelectedBillingCycle('monthly')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                selectedBillingCycle === 'monthly'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Monthly Billing
+            </button>
+            <button
+              type="button"
+              onClick={() => setSelectedBillingCycle('yearly')}
+              className={`px-4 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 ${
+                selectedBillingCycle === 'yearly'
+                  ? 'bg-brand-600 text-white shadow'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <span>Yearly Billing</span>
+              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-bold border border-emerald-500/40">
+                20% OFF
+              </span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {/* Starter Plan */}
           <div
             className={`rounded-2xl border p-6 flex flex-col justify-between transition-all ${
-              currentPlanCode === 'STARTER' && statusOverview?.isActive
+              (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'STARTER_YEARLY' : 'STARTER')) && statusOverview?.isActive
                 ? 'border-brand-500 bg-slate-900/90 ring-1 ring-brand-500/50'
                 : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
             }`}
@@ -402,22 +452,47 @@ export const BillingSubscriptionPage: React.FC = () => {
             <div>
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-white text-lg">Starter</h3>
-                {currentPlanCode === 'STARTER' && statusOverview?.isActive && (
+                {(currentPlanCode === (selectedBillingCycle === 'yearly' ? 'STARTER_YEARLY' : 'STARTER')) && statusOverview?.isActive ? (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-500/20 text-brand-300 border border-brand-500/30">
                     CURRENT PLAN
                   </span>
-                )}
+                ) : selectedBillingCycle === 'yearly' ? (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    20% LAUNCH DEAL
+                  </span>
+                ) : null}
               </div>
               <p className="text-xs text-slate-400 mt-1">Essential workforce management for startups and small teams.</p>
-              <div className="mt-4 font-mono font-bold text-2xl text-white">
-                ₹299<span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
-              </div>
+              
+              {selectedBillingCycle === 'monthly' ? (
+                <div className="mt-4 font-mono font-bold text-2xl text-white">
+                  ₹299<span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <div className="font-mono font-bold text-2xl text-white">
+                    ₹3,199<span className="text-xs font-normal text-slate-400 font-sans"> / year</span>
+                  </div>
+                  <div className="text-xs text-slate-400 font-sans font-normal mt-0.5">
+                    <del className="text-slate-500">₹3,999</del> (~₹266/mo)
+                  </div>
+                  <div className="text-xs text-emerald-400 font-semibold mt-1">
+                    🎉 Limited-time 20% discount (Save ₹800)
+                  </div>
+                </div>
+              )}
 
               <ul className="mt-6 space-y-2.5 text-xs text-slate-300">
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Up to 25 employees</span>
                 </li>
+                {selectedBillingCycle === 'yearly' && (
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span><strong>365 Days Guaranteed Access</strong></span>
+                  </li>
+                )}
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Employee Lifecycle & Directory</span>
@@ -442,24 +517,25 @@ export const BillingSubscriptionPage: React.FC = () => {
             </div>
 
             <button
-              disabled={currentPlanCode === 'STARTER' && statusOverview?.isActive}
+              disabled={(currentPlanCode === (selectedBillingCycle === 'yearly' ? 'STARTER_YEARLY' : 'STARTER')) && statusOverview?.isActive}
               onClick={() => handleSelectOrUpgradePlan('STARTER')}
               className={`w-full mt-8 py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                currentPlanCode === 'STARTER' && statusOverview?.isActive
+                (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'STARTER_YEARLY' : 'STARTER')) && statusOverview?.isActive
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/50'
                   : 'bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-500/20'
               }`}
             >
-              {processingPlan === 'STARTER' ? (
+              {processingPlan === (selectedBillingCycle === 'yearly' ? 'STARTER_YEARLY' : 'STARTER') ? (
                 <span className="inline-flex items-center gap-2">
                   <div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
                   Opening Checkout…
                 </span>
-              ) : currentPlanCode === 'STARTER' && statusOverview?.isActive ? (
+              ) : (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'STARTER_YEARLY' : 'STARTER')) && statusOverview?.isActive ? (
                 'Current Plan'
               ) : (
                 <>
-                  Switch to Starter <ArrowUpRight className="w-4 h-4" />
+                  {selectedBillingCycle === 'yearly' ? 'Switch to Starter Annual' : 'Switch to Starter'}{' '}
+                  <ArrowUpRight className="w-4 h-4" />
                 </>
               )}
             </button>
@@ -468,7 +544,7 @@ export const BillingSubscriptionPage: React.FC = () => {
           {/* Growth Plan (Most Popular) */}
           <div
             className={`rounded-2xl border p-6 flex flex-col justify-between relative transition-all ${
-              currentPlanCode === 'GROWTH' && statusOverview?.isActive
+              (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'GROWTH_YEARLY' : 'GROWTH')) && statusOverview?.isActive
                 ? 'border-brand-500 bg-slate-900/90 ring-2 ring-brand-500/50'
                 : 'border-brand-500/40 bg-slate-900/60 hover:border-brand-500'
             }`}
@@ -480,22 +556,47 @@ export const BillingSubscriptionPage: React.FC = () => {
             <div>
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-white text-lg">Growth</h3>
-                {currentPlanCode === 'GROWTH' && statusOverview?.isActive && (
+                {(currentPlanCode === (selectedBillingCycle === 'yearly' ? 'GROWTH_YEARLY' : 'GROWTH')) && statusOverview?.isActive ? (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-500/20 text-brand-300 border border-brand-500/30">
                     CURRENT PLAN
                   </span>
-                )}
+                ) : selectedBillingCycle === 'yearly' ? (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    20% LAUNCH DEAL
+                  </span>
+                ) : null}
               </div>
               <p className="text-xs text-slate-400 mt-1">Complete workforce administration and automation for expanding teams.</p>
-              <div className="mt-4 font-mono font-bold text-2xl text-white">
-                ₹799<span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
-              </div>
+              
+              {selectedBillingCycle === 'monthly' ? (
+                <div className="mt-4 font-mono font-bold text-2xl text-white">
+                  ₹799<span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <div className="font-mono font-bold text-2xl text-white">
+                    ₹7,999<span className="text-xs font-normal text-slate-400 font-sans"> / year</span>
+                  </div>
+                  <div className="text-xs text-slate-400 font-sans font-normal mt-0.5">
+                    <del className="text-slate-500">₹9,999</del> (~₹666/mo)
+                  </div>
+                  <div className="text-xs text-emerald-400 font-semibold mt-1">
+                    🎉 Limited-time 20% discount (Save ₹2,000)
+                  </div>
+                </div>
+              )}
 
               <ul className="mt-6 space-y-2.5 text-xs text-slate-300">
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-brand-400 shrink-0" />
                   <span>Up to 100 employees</span>
                 </li>
+                {selectedBillingCycle === 'yearly' && (
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-brand-400 shrink-0" />
+                    <span><strong>365 Days Guaranteed Access</strong></span>
+                  </li>
+                )}
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-brand-400 shrink-0" />
                   <span>Everything in Starter</span>
@@ -524,24 +625,25 @@ export const BillingSubscriptionPage: React.FC = () => {
             </div>
 
             <button
-              disabled={currentPlanCode === 'GROWTH' && statusOverview?.isActive}
+              disabled={(currentPlanCode === (selectedBillingCycle === 'yearly' ? 'GROWTH_YEARLY' : 'GROWTH')) && statusOverview?.isActive}
               onClick={() => handleSelectOrUpgradePlan('GROWTH')}
               className={`w-full mt-8 py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                currentPlanCode === 'GROWTH' && statusOverview?.isActive
+                (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'GROWTH_YEARLY' : 'GROWTH')) && statusOverview?.isActive
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/50'
                   : 'bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-500/25'
               }`}
             >
-              {processingPlan === 'GROWTH' ? (
+              {processingPlan === (selectedBillingCycle === 'yearly' ? 'GROWTH_YEARLY' : 'GROWTH') ? (
                 <span className="inline-flex items-center gap-2">
                   <div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
                   Opening Checkout…
                 </span>
-              ) : currentPlanCode === 'GROWTH' && statusOverview?.isActive ? (
+              ) : (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'GROWTH_YEARLY' : 'GROWTH')) && statusOverview?.isActive ? (
                 'Current Plan'
               ) : (
                 <>
-                  Select Growth <ArrowUpRight className="w-4 h-4" />
+                  {selectedBillingCycle === 'yearly' ? 'Select Growth Annual' : 'Select Growth'}{' '}
+                  <ArrowUpRight className="w-4 h-4" />
                 </>
               )}
             </button>
@@ -550,7 +652,7 @@ export const BillingSubscriptionPage: React.FC = () => {
           {/* Business Plan */}
           <div
             className={`rounded-2xl border p-6 flex flex-col justify-between transition-all ${
-              currentPlanCode === 'BUSINESS' && statusOverview?.isActive
+              (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'BUSINESS_YEARLY' : 'BUSINESS')) && statusOverview?.isActive
                 ? 'border-brand-500 bg-slate-900/90 ring-1 ring-brand-500/50'
                 : 'border-slate-800 bg-slate-900/40 hover:border-slate-700'
             }`}
@@ -558,22 +660,47 @@ export const BillingSubscriptionPage: React.FC = () => {
             <div>
               <div className="flex items-center justify-between">
                 <h3 className="font-bold text-white text-lg">Business</h3>
-                {currentPlanCode === 'BUSINESS' && statusOverview?.isActive && (
+                {(currentPlanCode === (selectedBillingCycle === 'yearly' ? 'BUSINESS_YEARLY' : 'BUSINESS')) && statusOverview?.isActive ? (
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-brand-500/20 text-brand-300 border border-brand-500/30">
                     CURRENT PLAN
                   </span>
-                )}
+                ) : selectedBillingCycle === 'yearly' ? (
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+                    20% LAUNCH DEAL
+                  </span>
+                ) : null}
               </div>
               <p className="text-xs text-slate-400 mt-1">Enterprise-grade governance, audit trails, and multi-branch scale.</p>
-              <div className="mt-4 font-mono font-bold text-2xl text-white">
-                ₹1,199<span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
-              </div>
+              
+              {selectedBillingCycle === 'monthly' ? (
+                <div className="mt-4 font-mono font-bold text-2xl text-white">
+                  ₹1,199<span className="text-xs font-normal text-slate-400 font-sans"> / month</span>
+                </div>
+              ) : (
+                <div className="mt-4">
+                  <div className="font-mono font-bold text-2xl text-white">
+                    ₹11,999<span className="text-xs font-normal text-slate-400 font-sans"> / year</span>
+                  </div>
+                  <div className="text-xs text-slate-400 font-sans font-normal mt-0.5">
+                    <del className="text-slate-500">₹14,999</del> (~₹999/mo)
+                  </div>
+                  <div className="text-xs text-emerald-400 font-semibold mt-1">
+                    🎉 Limited-time 20% discount (Save ₹3,000)
+                  </div>
+                </div>
+              )}
 
               <ul className="mt-6 space-y-2.5 text-xs text-slate-300">
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Unlimited employees</span>
                 </li>
+                {selectedBillingCycle === 'yearly' && (
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <span><strong>365 Days Guaranteed Access</strong></span>
+                  </li>
+                )}
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span>Everything in Growth</span>
@@ -602,24 +729,25 @@ export const BillingSubscriptionPage: React.FC = () => {
             </div>
 
             <button
-              disabled={currentPlanCode === 'BUSINESS' && statusOverview?.isActive}
+              disabled={(currentPlanCode === (selectedBillingCycle === 'yearly' ? 'BUSINESS_YEARLY' : 'BUSINESS')) && statusOverview?.isActive}
               onClick={() => handleSelectOrUpgradePlan('BUSINESS')}
               className={`w-full mt-8 py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-all ${
-                currentPlanCode === 'BUSINESS' && statusOverview?.isActive
+                (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'BUSINESS_YEARLY' : 'BUSINESS')) && statusOverview?.isActive
                   ? 'bg-slate-800 text-slate-500 cursor-not-allowed border border-slate-700/50'
                   : 'bg-brand-600 hover:bg-brand-500 text-white shadow-lg shadow-brand-500/20'
               }`}
             >
-              {processingPlan === 'BUSINESS' ? (
+              {processingPlan === (selectedBillingCycle === 'yearly' ? 'BUSINESS_YEARLY' : 'BUSINESS') ? (
                 <span className="inline-flex items-center gap-2">
                   <div className="w-3.5 h-3.5 rounded-full border-2 border-white border-t-transparent animate-spin" />
                   Opening Checkout…
                 </span>
-              ) : currentPlanCode === 'BUSINESS' && statusOverview?.isActive ? (
+              ) : (currentPlanCode === (selectedBillingCycle === 'yearly' ? 'BUSINESS_YEARLY' : 'BUSINESS')) && statusOverview?.isActive ? (
                 'Current Plan'
               ) : (
                 <>
-                  Switch to Business <ArrowUpRight className="w-4 h-4" />
+                  {selectedBillingCycle === 'yearly' ? 'Select Business Annual' : 'Select Business'}{' '}
+                  <ArrowUpRight className="w-4 h-4" />
                 </>
               )}
             </button>

@@ -9,6 +9,11 @@ import retrofit2.http.*
 
 interface OrbitApi {
     @GET("mobile/android-release") suspend fun androidRelease(): ApiEnvelope<AndroidReleaseDto>
+    @POST("../auth/register-company") suspend fun registerCompany(@Body body: RegisterCompanyRequest): RegisterCompanyResponse
+    @GET("subscription/status") suspend fun subscriptionStatus(): ApiEnvelope<SubscriptionStatusDto>
+    @GET("subscription/plans") suspend fun subscriptionPlans(): ApiEnvelope<List<SubscriptionPlanDto>>
+    @GET("rbac") suspend fun rbacConfiguration(): ApiEnvelope<RbacConfigDto>
+    @PATCH("rbac/users/{id}/role") suspend fun updateUserRole(@Path("id") id: String, @Body body: UpdateUserRoleRequest): ApiEnvelope<RbacUserDto>
     @POST("auth/login") suspend fun login(@Body body: LoginRequest): ApiEnvelope<SessionDto>
     @POST("auth/forgot-password") suspend fun forgotPassword(@Body body:EmailRequest):ApiEnvelope<Map<String,Boolean>>
     @POST("auth/activate") suspend fun activateAccount(@Body body:TokenPasswordRequest):ApiEnvelope<Map<String,Boolean>>

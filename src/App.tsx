@@ -70,13 +70,28 @@ const MainApp: React.FC = () => {
     if (workspaceRef.current) workspaceRef.current.scrollTop = 0;
   }, [activeView]);
 
+  const [subscriptionLockedForNonAdmin, setSubscriptionLockedForNonAdmin] = useState<boolean>(false);
+
   useEffect(() => {
-    const handleSessionExpiry = () => setPageMode('public_login');
-    const handleSubscriptionRequired = () => setActiveView('billing');
+    const handleSessionExpiry = () => {
+      setSubscriptionLockedForNonAdmin(false);
+      setPageMode('public_login');
+    };
+    const handleSubscriptionRequired = () => {
+      if (canAccessView(currentUser, 'billing')) {
+        setSubscriptionLockedForNonAdmin(false);
+        setActiveView('billing');
+      } else {
+        setSubscriptionLockedForNonAdmin(true);
+      }
+    };
     window.addEventListener('orbithr:subscription-required', handleSubscriptionRequired);
     window.addEventListener('orbithr:session-expired', handleSessionExpiry);
-    return () => window.removeEventListener('orbithr:session-expired', handleSessionExpiry);
-  }, []);
+    return () => {
+      window.removeEventListener('orbithr:session-expired', handleSessionExpiry);
+      window.removeEventListener('orbithr:subscription-required', handleSubscriptionRequired);
+    };
+  }, [currentUser]);
 
   if (window.location.pathname === '/activate') {
     return <ActivateAccountPage onNavigateToLogin={() => { window.history.replaceState({}, '', '/'); setPageMode('public_login'); }} />;
@@ -128,9 +143,10 @@ const MainApp: React.FC = () => {
       <RegisterCompanyPage
         onNavigateToLogin={() => setPageMode('public_login')}
         onNavigateToLanding={() => setPageMode('public_landing')}
-        onRegistrationComplete={() => {
+        onRegistrationComplete={(initialView) => {
+          setSubscriptionLockedForNonAdmin(false);
           setPageMode('authenticated');
-          setActiveView('dashboard');
+          setActiveView(initialView || 'dashboard');
         }}
       />
     );
@@ -231,6 +247,12 @@ const MainApp: React.FC = () => {
 
         {/* Dynamic Page Content */}
         <main ref={workspaceRef} className="app-workspace flex-1 overflow-y-auto relative">
+          {subscriptionLockedForNonAdmin && (
+            <div className="mx-4 mt-4 rounded-2xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-200">
+              <strong className="font-semibold text-rose-100">Workspace Subscription Inactive:</strong>{' '}
+              Your organization&apos;s subscription or trial has expired. Please contact your Company Administrator to renew access on the Billing page.
+            </div>
+          )}
           <div key={activeView} className="app-page-frame">
             {renderActiveView()}
           </div>

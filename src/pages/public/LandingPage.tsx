@@ -32,6 +32,10 @@ const faqs = [
     a: 'Yes, OrbitHR offers a mobile experience with facial recognition and geofenced attendance tracking. Employees can securely clock in and clock out on their own devices without needing expensive biometric fingerprint scanners.',
   },
   {
+    q: 'Do you offer an annual plan or bulk discount?',
+    a: 'Yes! We offer annual subscription plans with a special limited-time 20% launch discount across all tiers: Starter at ₹3,199/yr (regular ₹3,999), Growth at ₹7,999/yr (regular ₹9,999), and Business at ₹11,999/yr (regular ₹14,999). You can select Yearly Billing on the pricing section to lock in this special rate.',
+  },
+  {
     q: 'Is OrbitHR available for companies in Bhubaneswar, Odisha and across India?',
     a: 'Yes! OrbitHR is the leading BalajiOne HRMS software developed in Bhubaneswar, Odisha. It is tailored for growing Indian enterprises with automated Indian statutory payroll (EPF, ESI, TDS, PT), facial recognition attendance, and dedicated local customer support in Bhubaneswar and nationwide.',
   },
@@ -69,8 +73,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   onNavigateToApp,
 }) => {
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [billing, setBilling] = useState<'monthly' | 'annual'>('monthly');
+  const [billing, setBilling] = useState<'monthly' | 'annual'>('annual');
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+
+  const handleSelectPlan = (tier: 'STARTER' | 'GROWTH' | 'BUSINESS') => {
+    const code = billing === 'annual' ? `${tier}_YEARLY` : tier;
+    try {
+      sessionStorage.setItem('orbithr:preselected_plan', code);
+    } catch {
+      // ignore storage errors
+    }
+    onNavigateToRegister();
+  };
 
   return (
     <div className="lp-root">
@@ -225,18 +239,75 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         <section className="lp-pricing" id="pricing">
-          <div className="lp-pricing-copy col-span-full text-center max-w-2xl mx-auto mb-10"><span className="lp-kicker">Simple, Transparent Pricing</span><h2>Choose the right plan<br /><em>for your growing team.</em></h2><p>Every plan includes the core people platform, employee self-service, mobile access, and bank-grade security. Billed monthly in INR via Razorpay.</p></div>
+          <div className="lp-pricing-copy col-span-full text-center max-w-2xl mx-auto mb-6">
+            <span className="lp-kicker">Simple, Transparent Pricing</span>
+            <h2>Choose the right plan<br /><em>for your growing team.</em></h2>
+            <p>Every plan includes the core people platform, employee self-service, mobile access, and bank-grade security. Billed in INR via Razorpay.</p>
+
+            {/* Monthly / Yearly Toggle */}
+            <div className="mt-8 inline-flex items-center gap-2 p-1.5 rounded-2xl bg-slate-100 border border-slate-200 shadow-sm">
+              <button
+                type="button"
+                onClick={() => setBilling('monthly')}
+                className={`px-5 py-2 rounded-xl text-xs font-bold transition-all ${
+                  billing === 'monthly'
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Monthly Billing
+              </button>
+              <button
+                type="button"
+                onClick={() => setBilling('annual')}
+                className={`px-5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 ${
+                  billing === 'annual'
+                    ? 'bg-brand-600 text-white shadow-md'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Yearly Billing</span>
+                <span className={`text-[10px] px-2 py-0.5 rounded-full font-extrabold uppercase tracking-wider ${
+                  billing === 'annual' ? 'bg-white/20 text-white' : 'bg-emerald-100 text-emerald-700'
+                }`}>
+                  20% OFF — Limited Time
+                </span>
+              </button>
+            </div>
+          </div>
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 w-full max-w-6xl mx-auto col-span-full">
             {/* Starter Plan */}
             <div className="lp-price-card flex flex-col justify-between">
               <div>
-                <small className="text-slate-500 font-bold uppercase tracking-wider text-xs">OrbitHR Starter</small>
-                <div className="lp-price mt-4">
-                  <sup>₹</sup><strong>299</strong><span>/month<br />billed monthly</span>
+                <div className="flex items-center justify-between">
+                  <small className="text-slate-500 font-bold uppercase tracking-wider text-xs">OrbitHR Starter</small>
+                  {billing === 'annual' && (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      20% LAUNCH OFFER
+                    </span>
+                  )}
                 </div>
+                <div className="lp-price mt-4">
+                  {billing === 'monthly' ? (
+                    <>
+                      <sup>₹</sup><strong>299</strong><span>/month<br />billed monthly</span>
+                    </>
+                  ) : (
+                    <>
+                      <sup>₹</sup><strong>3,199</strong><span>/year<br /><del className="text-slate-400 text-xs">₹3,999</del> (~₹266/mo)</span>
+                    </>
+                  )}
+                </div>
+                {billing === 'annual' && (
+                  <p className="text-emerald-700 text-xs font-semibold mt-1">
+                    🎉 Limited-time 20% discount applied (Save ₹800/yr)
+                  </p>
+                )}
                 <p className="text-slate-600 text-sm mt-2">Essential workforce management for startups and small teams.</p>
                 <ul className="mt-6 space-y-3">
                   <li><Check /> Up to 25 employees</li>
+                  {billing === 'annual' && <li><Check /> <strong>365 Days Guaranteed Access</strong></li>}
                   <li><Check /> Employee lifecycle & directory</li>
                   <li><Check /> Attendance & leave management</li>
                   <li><Check /> Indian statutory payroll (EPF, ESI, TDS)</li>
@@ -244,7 +315,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <li><Check /> Standard email support</li>
                 </ul>
               </div>
-              <button className="lp-primary mt-8 w-full" onClick={() => onNavigateToRegister()}>
+              <button className="lp-primary mt-8 w-full" onClick={() => handleSelectPlan('STARTER')}>
                 Select Starter <ArrowRight size={17} />
               </button>
             </div>
@@ -253,14 +324,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="lp-price-card flex flex-col justify-between border-brand-500 ring-2 ring-brand-500/20 relative">
               <div className="lp-popular">MOST POPULAR</div>
               <div>
-                <small className="text-brand-600 font-bold uppercase tracking-wider text-xs">OrbitHR Growth</small>
-                <div className="lp-price mt-4">
-                  <sup>₹</sup><strong>799</strong><span>/month<br />billed monthly</span>
+                <div className="flex items-center justify-between">
+                  <small className="text-brand-600 font-bold uppercase tracking-wider text-xs">OrbitHR Growth</small>
+                  {billing === 'annual' && (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      20% LAUNCH OFFER
+                    </span>
+                  )}
                 </div>
+                <div className="lp-price mt-4">
+                  {billing === 'monthly' ? (
+                    <>
+                      <sup>₹</sup><strong>799</strong><span>/month<br />billed monthly</span>
+                    </>
+                  ) : (
+                    <>
+                      <sup>₹</sup><strong>7,999</strong><span>/year<br /><del className="text-slate-400 text-xs">₹9,999</del> (~₹666/mo)</span>
+                    </>
+                  )}
+                </div>
+                {billing === 'annual' && (
+                  <p className="text-emerald-700 text-xs font-semibold mt-1">
+                    🎉 Limited-time 20% discount applied (Save ₹2,000/yr)
+                  </p>
+                )}
                 <p className="text-slate-600 text-sm mt-2">Automated operations and compliance for expanding teams.</p>
                 <ul className="mt-6 space-y-3">
                   <li><Check /> Up to 100 employees</li>
                   <li><Check /> Everything in Starter</li>
+                  {billing === 'annual' && <li><Check /> <strong>365 Days Guaranteed Access</strong></li>}
                   <li><Check /> Face-Auth attendance & geofencing</li>
                   <li><Check /> Multi-stage approval workflows</li>
                   <li><Check /> Expense reimbursements & claims</li>
@@ -268,7 +360,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <li><Check /> Priority email & chat support</li>
                 </ul>
               </div>
-              <button className="lp-primary mt-8 w-full bg-brand-600 hover:bg-brand-700" onClick={() => onNavigateToRegister()}>
+              <button className="lp-primary mt-8 w-full bg-brand-600 hover:bg-brand-700" onClick={() => handleSelectPlan('GROWTH')}>
                 Select Growth <ArrowRight size={17} />
               </button>
             </div>
@@ -276,14 +368,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             {/* Business Plan */}
             <div className="lp-price-card flex flex-col justify-between">
               <div>
-                <small className="text-slate-500 font-bold uppercase tracking-wider text-xs">OrbitHR Business</small>
-                <div className="lp-price mt-4">
-                  <sup>₹</sup><strong>1,199</strong><span>/month<br />billed monthly</span>
+                <div className="flex items-center justify-between">
+                  <small className="text-slate-500 font-bold uppercase tracking-wider text-xs">OrbitHR Business</small>
+                  {billing === 'annual' && (
+                    <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                      20% LAUNCH OFFER
+                    </span>
+                  )}
                 </div>
+                <div className="lp-price mt-4">
+                  {billing === 'monthly' ? (
+                    <>
+                      <sup>₹</sup><strong>1,199</strong><span>/month<br />billed monthly</span>
+                    </>
+                  ) : (
+                    <>
+                      <sup>₹</sup><strong>11,999</strong><span>/year<br /><del className="text-slate-400 text-xs">₹14,999</del> (~₹999/mo)</span>
+                    </>
+                  )}
+                </div>
+                {billing === 'annual' && (
+                  <p className="text-emerald-700 text-xs font-semibold mt-1">
+                    🎉 Limited-time 20% discount applied (Save ₹3,000/yr)
+                  </p>
+                )}
                 <p className="text-slate-600 text-sm mt-2">Enterprise-grade governance, audits, and multi-entity scale.</p>
                 <ul className="mt-6 space-y-3">
                   <li><Check /> Unlimited employees</li>
                   <li><Check /> Everything in Growth</li>
+                  {billing === 'annual' && <li><Check /> <strong>365 Days Guaranteed Access</strong></li>}
                   <li><Check /> SOC-2 audit trails & compliance calendar</li>
                   <li><Check /> Multi-branch & cost center allocation</li>
                   <li><Check /> Performance review & OKR engine</li>
@@ -291,7 +404,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <li><Check /> Dedicated account manager & 24/7 SLA</li>
                 </ul>
               </div>
-              <button className="lp-primary mt-8 w-full" onClick={() => onNavigateToRegister()}>
+              <button className="lp-primary mt-8 w-full" onClick={() => handleSelectPlan('BUSINESS')}>
                 Select Business <ArrowRight size={17} />
               </button>
             </div>

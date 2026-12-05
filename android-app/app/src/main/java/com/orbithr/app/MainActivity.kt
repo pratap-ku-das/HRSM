@@ -90,6 +90,7 @@ class MainActivity : FragmentActivity() {
                     state = state,
                     error = error,
                     login = vm::login,
+                    registerCompany = vm::registerCompany,
                     logout = {
                         WorkdayTrackingService.stop(this@MainActivity)
                         if (FirebaseApp.getApps(this@MainActivity).isNotEmpty()) {

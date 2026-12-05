@@ -566,5 +566,66 @@ export function createFoundationRouter(
     },
   );
 
+  router.patch(
+    "/rbac/users/:id/role",
+    requirePermission("rbac.manage"),
+    async (req: FoundationRequest, res, next) => {
+      try {
+        if (!["SUPER_ADMIN", "COMPANY_ADMIN"].includes(req.auth!.role)) {
+          return fail(
+            res,
+            403,
+            "FORBIDDEN",
+            "Only a Company Administrator may change user base roles.",
+          );
+        }
+        const targetUserId = id.parse(req.params.id);
+        if (targetUserId === req.auth!.id) {
+          return fail(
+            res,
+            409,
+            "SELF_ROLE_CHANGE_FORBIDDEN",
+            "You cannot change your own administrator role.",
+          );
+        }
+        const body = z
+          .object({
+            role: z.enum([
+              "COMPANY_ADMIN",
+              "HR_MANAGER",
+              "PAYROLL_ADMIN",
+              "MANAGER",
+              "DEPT_HEAD",
+              "EMPLOYEE",
+            ]),
+          })
+          .parse(req.body);
+        const companyId = req.auth!.companyId;
+        const target = await prisma.user.findFirst({
+          where: { id: targetUserId, companyId },
+        });
+        if (!target) {
+          return fail(res, 404, "USER_NOT_FOUND", "User was not found in this company.");
+        }
+        if (target.role === "SUPER_ADMIN") {
+          return fail(res, 403, "FORBIDDEN", "Super administrator role cannot be modified.");
+        }
+        const updated = await prisma.user.update({
+          where: { id: target.id },
+          data: { role: body.role },
+          select: { id: true, fullName: true, email: true, role: true },
+        });
+        await audit(
+          req,
+          "UPDATE_USER_ROLE",
+          `User ${target.email} base role updated from ${target.role} to ${body.role}.`,
+        );
+        return ok(res, updated);
+      } catch (error) {
+        next(error);
+      }
+    },
+  );
+
   return router;
 }

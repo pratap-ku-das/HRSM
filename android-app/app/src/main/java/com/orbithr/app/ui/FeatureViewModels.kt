@@ -138,3 +138,43 @@ class EmployeeViewModel @Inject constructor(private val repo: OrbitRepository) :
 }
 
 @HiltViewModel class MobileWorkspaceViewModel @Inject constructor(private val repo:OrbitRepository):ViewModel(){private val _state=MutableStateFlow(LoadState<MobileWorkspaceDto>());val state=_state.asStateFlow();private val _opened=MutableStateFlow<OpenedDocument?>(null);val opened=_opened.asStateFlow();init{refresh()};fun refresh()=viewModelScope.launch{_state.value=_state.value.copy(loading=true,error=null);runCatching{repo.mobileWorkspace()}.onSuccess{_state.value=LoadState(it,false)}.onFailure{_state.value=LoadState(error=it.userMessage(),loading=false)}};fun request(body:CreateServiceRequest)=viewModelScope.launch{runCatching{repo.createServiceRequest(body)}.onSuccess{refresh()}.onFailure{_state.value=_state.value.copy(error=it.userMessage())}};fun openDocument(id:String)=viewModelScope.launch{runCatching{repo.openEmployeeDocument(id)}.onSuccess{_opened.value=it}.onFailure{_state.value=_state.value.copy(error=it.userMessage())}};fun consumeOpened(){_opened.value=null}}
+
+data class SubscriptionWorkspace(val status: SubscriptionStatusDto, val plans: List<SubscriptionPlanDto>)
+
+@HiltViewModel
+class SubscriptionViewModel @Inject constructor(private val repo: OrbitRepository) : ViewModel() {
+    private val _state = MutableStateFlow(LoadState<SubscriptionWorkspace>())
+    val state = _state.asStateFlow()
+    init { refresh() }
+    fun refresh() = viewModelScope.launch {
+        _state.value = _state.value.copy(loading = true, error = null)
+        runCatching { SubscriptionWorkspace(repo.subscriptionStatus(), repo.subscriptionPlans()) }
+            .onSuccess { _state.value = LoadState(it, false) }
+            .onFailure { _state.value = LoadState(error = it.userMessage(), loading = false) }
+    }
+}
+
+@HiltViewModel
+class RbacRolesViewModel @Inject constructor(private val repo: OrbitRepository) : ViewModel() {
+    private val _state = MutableStateFlow(LoadState<List<RbacUserDto>>())
+    val state = _state.asStateFlow()
+    private val _actionMessage = MutableStateFlow<String?>(null)
+    val actionMessage = _actionMessage.asStateFlow()
+    init { refresh() }
+    fun refresh() = viewModelScope.launch {
+        _state.value = _state.value.copy(loading = true, error = null)
+        runCatching { repo.rbacConfiguration().users }
+            .onSuccess { _state.value = LoadState(it, false) }
+            .onFailure { _state.value = LoadState(error = it.userMessage(), loading = false) }
+    }
+    fun updateRole(userId: String, role: String) = viewModelScope.launch {
+        _state.value = _state.value.copy(loading = true, error = null)
+        runCatching { repo.updateUserRole(userId, role) }
+            .onSuccess { updated ->
+                _actionMessage.value = "Updated ${updated.fullName} to ${updated.role.replace('_', ' ')}."
+                refresh()
+            }
+            .onFailure { _state.value = _state.value.copy(loading = false, error = it.userMessage()) }
+    }
+    fun clearMessage() { _actionMessage.value = null }
+}

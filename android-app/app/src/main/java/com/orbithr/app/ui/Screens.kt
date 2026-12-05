@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -122,13 +123,24 @@ fun <T> StateBody(state: LoadState<T>, retry: () -> Unit, body: @Composable (T) 
             }
         }
         state.error != null && state.data == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val uriHandler = LocalUriHandler.current
+            val isSubscriptionError = state.error.contains("subscription", ignoreCase = true) ||
+                state.error.contains("trial", ignoreCase = true) ||
+                state.error.contains("plan", ignoreCase = true)
             OrbitGlassCard(Modifier.fillMaxWidth()) {
                 Icon(Icons.Outlined.CloudOff, null, tint = OrbitRose, modifier = Modifier.size(30.dp))
                 Spacer(Modifier.height(10.dp))
-                Text("We couldn't sync this page", style = MaterialTheme.typography.titleLarge)
+                Text(if (isSubscriptionError) "Subscription attention required" else "We couldn't sync this page", style = MaterialTheme.typography.titleLarge)
                 Text(state.error, color = OrbitMuted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(14.dp))
-                Button(onClick = retry, shape = RoundedCornerShape(14.dp)) { Icon(Icons.Outlined.Refresh, null); Spacer(Modifier.width(7.dp)); Text("Try again") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = retry, shape = RoundedCornerShape(14.dp)) { Icon(Icons.Outlined.Refresh, null); Spacer(Modifier.width(7.dp)); Text("Try again") }
+                    if (isSubscriptionError) {
+                        OutlinedButton(onClick = { uriHandler.openUri("https://hr.balajione.dev") }, shape = RoundedCornerShape(14.dp)) {
+                            Text("Open Billing")
+                        }
+                    }
+                }
             }
         }
         state.data != null -> body(state.data)
@@ -283,7 +295,25 @@ private fun QuickAction(icon: ImageVector, label: String, color: Color, onClick:
 }
 
 @Composable
-fun AttendanceScreen(verifyAttendance: (String, (AttendanceVerificationResult) -> Unit) -> Unit, vm: AttendanceViewModel = hiltViewModel()) {
+fun UnlinkedEmployeeNotice() {
+    OrbitGlassCard(Modifier.fillMaxWidth()) {
+        Icon(Icons.Outlined.Person, null, tint = OrbitAmber, modifier = Modifier.size(28.dp))
+        Spacer(Modifier.height(8.dp))
+        Text("No employee profile linked", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Administrator accounts created during workspace setup do not have a personal employee profile by default. Onboard an employee record with your email in People Directory to use personal attendance, leave, payslips, and expenses.",
+            style = MaterialTheme.typography.bodySmall,
+            color = OrbitMuted,
+        )
+    }
+}
+
+@Composable
+fun AttendanceScreen(verifyAttendance: (String, (AttendanceVerificationResult) -> Unit) -> Unit, hasEmployeeProfile: Boolean = true, vm: AttendanceViewModel = hiltViewModel()) {
+    if (!hasEmployeeProfile) {
+        Page("SECURE ATTENDANCE", "Your time, verified", "Face + GPS protected") { UnlinkedEmployeeNotice() }
+        return
+    }
     val state by vm.state.collectAsState()
     val tracking by vm.tracking.collectAsState()
     var confirmation by remember { mutableStateOf<String?>(null) }
@@ -475,7 +505,11 @@ private fun AttendanceHistoryCard(record: AttendanceDto) {
 }
 
 @Composable
-fun LeaveScreen(vm: LeaveViewModel = hiltViewModel()) {
+fun LeaveScreen(hasEmployeeProfile: Boolean = true, vm: LeaveViewModel = hiltViewModel()) {
+    if (!hasEmployeeProfile) {
+        Page("TIME AWAY", "Leave, without the wait", "Plan time off with clarity") { UnlinkedEmployeeNotice() }
+        return
+    }
     val state by vm.state.collectAsState()
     var showForm by remember { mutableStateOf(false) }
     Page("TIME AWAY", "Leave, without the wait", "Plan time off with clarity", action = { OrbitIconButton(Icons.Outlined.Add, "Apply for leave") { showForm = true } }) {
@@ -559,9 +593,14 @@ private fun LeaveDialog(types: List<LeaveTypeDto>, dismiss: () -> Unit, submit: 
 
 @Composable
 fun PayslipScreen(
+    hasEmployeeProfile: Boolean = true,
     onViewPdf: ((title: String, type: String, id: String) -> Unit)? = null,
     vm: PayViewModel = hiltViewModel()
 ) {
+    if (!hasEmployeeProfile) {
+        Page("COMPENSATION", "My pay", "Published statements and year-to-date totals") { UnlinkedEmployeeNotice() }
+        return
+    }
     val state by vm.state.collectAsState()
     val form16State by vm.form16State.collectAsState()
     var payTab by remember { mutableStateOf("PAYSLIPS") }
@@ -750,7 +789,11 @@ private fun RowScope.PayMetric(label: String, value: Double, visible: Boolean, m
 }
 
 @Composable
-fun ExpenseScreen(back: () -> Unit, vm: ExpenseViewModel = hiltViewModel()) {
+fun ExpenseScreen(back: () -> Unit, hasEmployeeProfile: Boolean = true, vm: ExpenseViewModel = hiltViewModel()) {
+    if (!hasEmployeeProfile) {
+        Page("REIMBURSEMENTS", "Expense claims", "Submit and track spending", action = { OrbitIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back) }) { UnlinkedEmployeeNotice() }
+        return
+    }
     val state by vm.state.collectAsState()
     var showForm by remember { mutableStateOf(false) }
     Page("REIMBURSEMENTS", "Expense claims", "Submit and track spending", action = { Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { OrbitIconButton(Icons.AutoMirrored.Outlined.ArrowBack, "Back", back); OrbitIconButton(Icons.Outlined.Add, "Submit expense") { showForm = true } } }) {
@@ -785,7 +828,7 @@ private fun ExpenseDialog(dismiss: () -> Unit, submit: (SubmitExpenseRequest) ->
 }
 
 @Composable
-fun MoreScreen(me: MeDto, logout: () -> Unit, expenses: () -> Unit, employees: () -> Unit, attendanceRequests: () -> Unit, approvals: () -> Unit, notifications: () -> Unit, workspace: () -> Unit, payroll:()->Unit, profile:()->Unit, company:()->Unit, security:()->Unit, operations:()->Unit, settings:()->Unit, assets: () -> Unit = {}) {
+fun MoreScreen(me: MeDto, logout: () -> Unit, expenses: () -> Unit, employees: () -> Unit, attendanceRequests: () -> Unit, approvals: () -> Unit, notifications: () -> Unit, workspace: () -> Unit, payroll:()->Unit, profile:()->Unit, company:()->Unit, security:()->Unit, operations:()->Unit, settings:()->Unit, assets: () -> Unit = {}, billing: () -> Unit = {}, roles: () -> Unit = {}) {
     Page(me.user.mobileWorkspaceTitle(), "More from OrbitHR", "Profile and permitted tools") {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
             item {
@@ -807,6 +850,8 @@ fun MoreScreen(me: MeDto, logout: () -> Unit, expenses: () -> Unit, employees: (
             item { MoreAction(Icons.Outlined.Security, "Security", "MFA, sessions and login history", OrbitMint, security) }
             item { MoreAction(Icons.Outlined.Domain, "Company workspace", "Documents, holidays, news, assets and audit", OrbitAmber, operations) }
             if(me.user.hasPermission("company.manage"))item{MoreAction(Icons.Outlined.Settings,"Workspace settings","Legal registration, business hours and policy defaults",OrbitViolet,settings)}
+            if(me.user.canManageBilling())item{MoreAction(Icons.Outlined.CreditCard,"Billing & subscription","Current plan, trial days & Razorpay status",OrbitMint,billing)}
+            if(me.user.canManageUserRoles())item{MoreAction(Icons.Outlined.ManageAccounts,"User roles & access","Promote HR Managers, Payroll Admins & Managers",OrbitCyan,roles)}
             item { OrbitSectionTitle("Work tools", "Everything else in one place") }
             item { MoreAction(Icons.AutoMirrored.Outlined.ReceiptLong, "Expenses", "Submit and track claims", OrbitAmber, expenses) }
             item { MoreAction(Icons.Outlined.EditCalendar, "Attendance requests", "Regularization, WFH, duty, travel and overtime", OrbitViolet, attendanceRequests) }
@@ -850,7 +895,11 @@ private fun MoreAction(icon: ImageVector, title: String, subtitle: String, color
 }
 
 @Composable
-fun AttendanceRequestsScreen(back:()->Unit,vm:AttendanceRequestViewModel=hiltViewModel()){
+fun AttendanceRequestsScreen(back:()->Unit,hasEmployeeProfile:Boolean=true,vm:AttendanceRequestViewModel=hiltViewModel()){
+    if(!hasEmployeeProfile){
+        Page("SELF SERVICE","Attendance requests","Corrections, flexible work and overtime",action={OrbitIconButton(Icons.AutoMirrored.Outlined.ArrowBack,"Back",back)}){UnlinkedEmployeeNotice()}
+        return
+    }
     val state by vm.state.collectAsState();var show by remember{mutableStateOf(false)}
     Page("SELF SERVICE","Attendance requests","Corrections, flexible work and overtime",action={Row{OrbitIconButton(Icons.AutoMirrored.Outlined.ArrowBack,"Back",back);Spacer(Modifier.width(6.dp));OrbitIconButton(Icons.Outlined.Add,"New request"){show=true}}}){
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){OutlinedButton(onClick={vm.breakAction(true)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(16.dp)){Icon(Icons.Outlined.Coffee,null);Spacer(Modifier.width(6.dp));Text("Start break")};OutlinedButton(onClick={vm.breakAction(false)},modifier=Modifier.weight(1f),shape=RoundedCornerShape(16.dp)){Text("End break")}}

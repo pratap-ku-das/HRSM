@@ -21,7 +21,7 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
   });
 
   describe('1. Subscription Plans & Pricing Integrity', () => {
-    it('defines the three exact plans with exact monthly prices', () => {
+    it('defines the three exact plans with exact monthly prices and yearly plans with 20% discount', () => {
       expect(OFFICIAL_PLANS.STARTER.monthlyPrice).toBe(299);
       expect(OFFICIAL_PLANS.STARTER.name).toBe('Starter');
 
@@ -30,9 +30,22 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
 
       expect(OFFICIAL_PLANS.BUSINESS.monthlyPrice).toBe(1199);
       expect(OFFICIAL_PLANS.BUSINESS.name).toBe('Business');
+
+      // Yearly Plans with 20% limited time offer
+      expect(OFFICIAL_PLANS.STARTER_YEARLY.yearlyPrice).toBe(3199);
+      expect(OFFICIAL_PLANS.STARTER_YEARLY.originalPrice).toBe(3999);
+      expect(OFFICIAL_PLANS.STARTER_YEARLY.discountPercent).toBe(20);
+
+      expect(OFFICIAL_PLANS.GROWTH_YEARLY.yearlyPrice).toBe(7999);
+      expect(OFFICIAL_PLANS.GROWTH_YEARLY.originalPrice).toBe(9999);
+      expect(OFFICIAL_PLANS.GROWTH_YEARLY.discountPercent).toBe(20);
+
+      expect(OFFICIAL_PLANS.BUSINESS_YEARLY.yearlyPrice).toBe(11999);
+      expect(OFFICIAL_PLANS.BUSINESS_YEARLY.originalPrice).toBe(14999);
+      expect(OFFICIAL_PLANS.BUSINESS_YEARLY.discountPercent).toBe(20);
     });
 
-    it('upserts all 3 plans in database during initialization', async () => {
+    it('upserts all 6 plans (monthly and yearly) in database during initialization', async () => {
       const upsertMock = vi.fn().mockResolvedValue({});
       const mockPrisma = {
         subscriptionPlan: {
@@ -41,23 +54,29 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
       };
 
       await ensureDefaultPlans(mockPrisma as any);
-      expect(upsertMock).toHaveBeenCalledTimes(3);
+      expect(upsertMock).toHaveBeenCalledTimes(6);
       expect(upsertMock).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { code: 'STARTER' },
-          create: expect.objectContaining({ price: 299, currency: 'INR' }),
+          create: expect.objectContaining({ price: 299, currency: 'INR', billingCycle: 'monthly' }),
         })
       );
       expect(upsertMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { code: 'GROWTH' },
-          create: expect.objectContaining({ price: 799, currency: 'INR' }),
+          where: { code: 'STARTER_YEARLY' },
+          create: expect.objectContaining({ price: 3199, currency: 'INR', billingCycle: 'yearly' }),
         })
       );
       expect(upsertMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { code: 'BUSINESS' },
-          create: expect.objectContaining({ price: 1199, currency: 'INR' }),
+          where: { code: 'GROWTH_YEARLY' },
+          create: expect.objectContaining({ price: 7999, currency: 'INR', billingCycle: 'yearly' }),
+        })
+      );
+      expect(upsertMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { code: 'BUSINESS_YEARLY' },
+          create: expect.objectContaining({ price: 11999, currency: 'INR', billingCycle: 'yearly' }),
         })
       );
     });
@@ -799,6 +818,135 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
           }),
         })
       );
+    });
+  });
+
+  describe('9. Yearly Subscription Plans & 365-Day Activation', () => {
+    it('verifies payment and activates STARTER_YEARLY with 365-day expiry and ₹3,199 price', async () => {
+      vi.spyOn(razorpayService, 'verifyOrderPaymentSignature').mockReturnValue(true);
+
+      const upsertSubMock = vi.fn().mockImplementation((args) => Promise.resolve({
+        id: 'sub_yearly_1',
+        ...args.create,
+      }));
+      const upsertPaymentMock = vi.fn().mockResolvedValue({});
+      const updateCompanyMock = vi.fn().mockResolvedValue({});
+      const createAuditMock = vi.fn().mockResolvedValue({});
+
+      const mockPrisma = {
+        subscriptionPlan: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: 'plan_starter_yr_id',
+            code: 'STARTER_YEARLY',
+            name: 'Starter Annual (20% OFF)',
+            price: 3199,
+            billingCycle: 'yearly',
+          }),
+        },
+        $transaction: vi.fn().mockImplementation(async (callback) => {
+          return callback({
+            companySubscription: { upsert: upsertSubMock },
+            paymentHistory: { upsert: upsertPaymentMock },
+            company: { update: updateCompanyMock },
+            subscriptionAuditLog: { create: createAuditMock },
+          });
+        }),
+      };
+
+      const res = await verifyAndActivateSubscription(mockPrisma as any, 'comp_yr_1', {
+        razorpay_payment_id: 'pay_yearly_123',
+        razorpay_order_id: 'order_yearly_456',
+        razorpay_signature: 'sig_valid_order_yr',
+        planCode: 'STARTER_YEARLY',
+      });
+
+      expect(res.success).toBe(true);
+      expect(res.status).toBe('ACTIVE');
+
+      // Verify 365 days expiry (between 364 and 366 days from now)
+      expect(upsertSubMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { companyId: 'comp_yr_1' },
+          create: expect.objectContaining({
+            status: 'ACTIVE',
+            planId: 'plan_starter_yr_id',
+            currentPeriodEnd: expect.any(Date),
+          }),
+        })
+      );
+
+      const callArgs = upsertSubMock.mock.calls[0][0];
+      const periodEnd = callArgs.create.currentPeriodEnd as Date;
+      const daysDiff = (periodEnd.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+      expect(daysDiff).toBeGreaterThanOrEqual(364);
+      expect(daysDiff).toBeLessThanOrEqual(366);
+
+      // Verify payment amount recorded is 3199
+      expect(upsertPaymentMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { razorpayPaymentId: 'pay_yearly_123' },
+          create: expect.objectContaining({
+            amount: 3199,
+            status: 'SUCCESS',
+          }),
+        })
+      );
+
+      // Verify Company.plan mapped to base tier 'STARTER'
+      expect(updateCompanyMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: 'comp_yr_1' },
+          data: { plan: 'STARTER' },
+        })
+      );
+    });
+
+    it('maps GROWTH_YEARLY and BUSINESS_YEARLY to their correct base PlanTiers upon activation', async () => {
+      vi.spyOn(razorpayService, 'verifyOrderPaymentSignature').mockReturnValue(true);
+
+      const updateCompanyMock = vi.fn().mockResolvedValue({});
+      const mockPrisma = {
+        subscriptionPlan: {
+          findUnique: vi.fn().mockImplementation((args) => {
+            if (args.where.code === 'GROWTH_YEARLY') {
+              return Promise.resolve({ id: 'p_gw_yr', code: 'GROWTH_YEARLY', name: 'Growth Annual', price: 7999, billingCycle: 'yearly' });
+            }
+            return Promise.resolve({ id: 'p_bz_yr', code: 'BUSINESS_YEARLY', name: 'Business Annual', price: 11999, billingCycle: 'yearly' });
+          }),
+        },
+        $transaction: vi.fn().mockImplementation(async (callback) => {
+          return callback({
+            companySubscription: { upsert: vi.fn().mockResolvedValue({}) },
+            paymentHistory: { upsert: vi.fn().mockResolvedValue({}) },
+            company: { update: updateCompanyMock },
+            subscriptionAuditLog: { create: vi.fn().mockResolvedValue({}) },
+          });
+        }),
+      };
+
+      // Test GROWTH_YEARLY
+      await verifyAndActivateSubscription(mockPrisma as any, 'comp_gw_1', {
+        razorpay_payment_id: 'pay_gw_1',
+        razorpay_order_id: 'order_gw_1',
+        razorpay_signature: 'sig_gw_1',
+        planCode: 'GROWTH_YEARLY',
+      });
+      expect(updateCompanyMock).toHaveBeenCalledWith({
+        where: { id: 'comp_gw_1' },
+        data: { plan: 'GROWTH' },
+      });
+
+      // Test BUSINESS_YEARLY
+      await verifyAndActivateSubscription(mockPrisma as any, 'comp_bz_1', {
+        razorpay_payment_id: 'pay_bz_1',
+        razorpay_order_id: 'order_bz_1',
+        razorpay_signature: 'sig_bz_1',
+        planCode: 'BUSINESS_YEARLY',
+      });
+      expect(updateCompanyMock).toHaveBeenCalledWith({
+        where: { id: 'comp_bz_1' },
+        data: { plan: 'BUSINESS' },
+      });
     });
   });
 });

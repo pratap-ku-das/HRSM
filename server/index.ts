@@ -1,6 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import dotenv from 'dotenv';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
@@ -11,8 +12,8 @@ import { PrismaClient } from '@prisma/client';
 import { createV1Router } from './v1/api.js';
 import { createRazorpayWebhookRouter } from './v1/subscription/webhookRoute.js';
 import { razorpayService } from './v1/subscription/razorpayClient.js';
-import { ensureDefaultPlans, initializeSubscriptionCheckout } from './v1/subscription/subscriptionManager.js';
-import { ensureDefaultLeaveWorkflow } from './v1/workflows.js';
+import { ensureDefaultPlans, assertEmployeeSeatAvailable } from './v1/subscription/subscriptionManager.js';
+import { provisionCompanyWorkspace, registerCompanySchema } from './v1/tenantProvisioning.js';
 import { createOpaqueToken, createTemporaryPassword, deliverOnboardingEmail } from './v1/email.js';
 import { normalizeDatabaseUrl } from './databaseUrl.js';
 import { startNotificationWorkers } from './v1/pushNotifications.js';
@@ -210,142 +211,29 @@ app.post('/api/auth/login', (_req, res) => {
   });
 });
 
-app.post('/api/auth/register-company', async (req, res) => {
+const registerCompanyLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many company registration attempts. Please try again later.' },
+});
+
+app.post('/api/auth/register-company', registerCompanyLimiter, async (req, res) => {
   try {
-    const { companyData, adminData, plan } = req.body;
-    if (!adminData?.password || adminData.password.length < 10) return res.status(400).json({ error: 'Admin password must contain at least 10 characters' });
-
-    const slug = (companyData.name || 'company')
-      .toLowerCase()
-      .replace(/[^a-z0-9]/g, '-')
-      .replace(/-+/g, '-');
-
-    const rawPlan = String(plan || 'STARTER').toUpperCase();
-    const planCode = ['STARTER', 'GROWTH', 'BUSINESS'].includes(rawPlan) ? rawPlan : 'STARTER';
-
-    // Create Company with selected plan
-    const company = await prisma.company.create({
-      data: {
-        name: companyData.name,
-        slug: `${slug}-${Math.floor(100 + Math.random() * 900)}`,
-        email: companyData.email || adminData.email,
-        phone: companyData.phone || '+91 80 4000 0000',
-        address: companyData.address || 'Bengaluru, Karnataka, India',
-        industry: companyData.industry || 'Technology',
-        size: companyData.size || '11-50',
-        plan: planCode as any,
-      },
-    });
-
-    // Create CompanySubscription record immediately for selected plan
-    await ensureDefaultPlans(prisma);
-    const selectedDbPlan = await prisma.subscriptionPlan.findUnique({
-      where: { code: planCode },
-    });
-
-    const now = new Date();
-    const trialDays = 14;
-    const trialEndsAt = new Date(now.getTime() + trialDays * 86_400_000);
-
-    let companySubscription: any = null;
-    if (selectedDbPlan) {
-      companySubscription = await prisma.companySubscription.create({
-        data: {
-          companyId: company.id,
-          planId: selectedDbPlan.id,
-          status: 'TRIAL',
-          currentPeriodStart: now,
-          currentPeriodEnd: trialEndsAt,
-          trialEndsAt: trialEndsAt,
-        },
-      });
-
-      await prisma.subscriptionAuditLog.create({
-        data: {
-          companyId: company.id,
-          subscriptionId: companySubscription.id,
-          action: 'TRIAL_STARTED',
-          newStatus: 'TRIAL',
-          reason: `Registration 14-day trial initiated for ${selectedDbPlan.name} plan.`,
-        },
-      });
+    const parsed = registerCompanySchema.safeParse(req.body);
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      return res.status(400).json({ error: firstIssue?.message || 'Invalid registration details.' });
     }
-
-    // Initialize Razorpay subscription checkout (with 14-day trial autopay or immediate payment)
-    let checkout: any = null;
-    try {
-      const isPayNow = req.body.paymentMode === 'PAY_NOW';
-      checkout = await initializeSubscriptionCheckout(prisma, company.id, planCode, {
-        withTrial: !isPayNow,
-        trialDays,
-      });
-    } catch (checkoutErr: any) {
-      console.warn('[REGISTRATION_CHECKOUT_INIT_WARNING]', checkoutErr?.message);
-    }
-
-    // Create Admin User
-    const adminUser = await prisma.user.create({
-      data: {
-        companyId: company.id,
-        email: adminData.email.toLowerCase(),
-        fullName: adminData.fullName,
-        role: 'COMPANY_ADMIN',
-        passwordHash: await bcrypt.hash(adminData.password, 12),
-        emailVerifiedAt: new Date(),
-        avatarUrl: `https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80`,
-      },
-    });
-
-    // Seed default settings
-    const settings = await prisma.companySettings.create({
-      data: {
-        companyId: company.id,
-        companyName: company.name,
-        legalEntityName: `${company.name} Private Limited`,
-        taxRegistrationNumber: `GSTIN: 29AABCA${Math.floor(1000 + Math.random() * 9000)}F1Z8`,
-        currency: 'INR',
-        currencySymbol: '₹',
-        timezone: 'Asia/Kolkata',
-        workDays: [1, 2, 3, 4, 5],
-        businessHoursStart: '09:30',
-        businessHoursEnd: '18:30',
-        enableAutomaticOvertime: true,
-        enableAuditLogging: true,
-        defaultProbationPeriodMonths: 3,
-      },
-    });
-
-    // Every new workspace starts with a usable leave approval path. Companies
-    // can replace it later with their own active LEAVE workflow.
-    await ensureDefaultLeaveWorkflow(prisma, company.id, adminUser.id);
-
-    // Seed default departments
-    await prisma.department.createMany({
-      data: [
-        { companyId: company.id, name: 'Executive & Leadership', code: 'EXEC', budget: 5000000, location: 'Tower A, Floor 5', description: 'Core leadership.' },
-        { companyId: company.id, name: 'Engineering & Technology', code: 'ENG', budget: 15000000, location: 'Tower A, Floor 4', description: 'Software engineering.' },
-        { companyId: company.id, name: 'People Operations & HR', code: 'HR', budget: 3000000, location: 'Tower B, Floor 2', description: 'Human resources and talent acquisition.' },
-      ],
-    });
-
-    // Initial audit log
-    await prisma.auditLog.create({
-      data: {
-        companyId: company.id,
-        userId: adminUser.id,
-        userName: adminUser.fullName,
-        userRole: adminUser.role,
-        action: 'REGISTER_COMPANY',
-        category: 'SYSTEM',
-        details: `Company workspace ${company.name} successfully registered in Supabase PostgreSQL.`,
-        ipAddress: req.ip || '127.0.0.1',
-      },
-    });
-
-    res.json({ company, user: adminUser, settings, checkout, subscription: companySubscription });
+    const result = await provisionCompanyWorkspace(prisma, parsed.data, req.ip || '127.0.0.1');
+    return res.json(result);
   } catch (error: any) {
+    if (error?.status && error.status < 500) {
+      return res.status(error.status).json({ error: error.message });
+    }
     console.error('[REGISTER_COMPANY_ERROR]', error?.message || error);
-    res.status(500).json({ error: 'Company registration failed. Please try again or contact support.' });
+    return res.status(500).json({ error: 'Company registration failed. Please try again or contact support.' });
   }
 });
 
@@ -465,6 +353,9 @@ app.post('/api/employees', legacyJwtAuth, async (req: LegacyAuthRequest, res) =>
 
     let employee;
     const isNewEmployee = !id || id.startsWith('temp-');
+    if (isNewEmployee) {
+      await assertEmployeeSeatAvailable(prisma, companyId);
+    }
     if (id && !id.startsWith('temp-')) {
       employee = await prisma.employee.upsert({
         where: { id },
@@ -521,6 +412,9 @@ app.post('/api/employees', legacyJwtAuth, async (req: LegacyAuthRequest, res) =>
 
     res.json(employeeToClient(employee));
   } catch (error: any) {
+    if (error?.status && error.status < 500) {
+      return res.status(error.status).json({ error: error.message, code: error.code });
+    }
     console.error('[SAVE_EMPLOYEE_ERROR]', error?.message || error);
     res.status(500).json({ error: 'An internal server error occurred. Please try again.' });
   }
@@ -1188,9 +1082,9 @@ app.post('/api/performance/goals', legacyJwtAuth, async (req: LegacyAuthRequest,
 // SEC-FIX: All these endpoints were unauthenticated.
 app.get('/api/assets', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
-    const { companyId } = req.query;
+    const companyId = req.query.companyId ? String(req.query.companyId) : req.legacyAuth!.companyId;
     const assets = await prisma.asset.findMany({
-      where: { companyId: String(companyId) },
+      where: { companyId },
       orderBy: { purchaseDate: 'desc' },
     });
     res.json(assets);
@@ -1203,9 +1097,10 @@ app.get('/api/assets', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
 app.post('/api/assets', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const data = req.body;
+    const companyId = data.companyId ? String(data.companyId) : req.legacyAuth!.companyId;
     const asset = await prisma.asset.create({
       data: {
-        companyId: data.companyId,
+        companyId,
         name: data.name,
         category: data.category || 'LAPTOP',
         serialNumber: data.serialNumber,
@@ -1226,9 +1121,9 @@ app.post('/api/assets', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
 
 app.get('/api/documents', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
-    const { companyId } = req.query;
+    const companyId = req.query.companyId ? String(req.query.companyId) : req.legacyAuth!.companyId;
     const docs = await prisma.companyDocument.findMany({
-      where: { companyId: String(companyId) },
+      where: { companyId },
       orderBy: { uploadedAt: 'desc' },
     });
     res.json(docs);
@@ -1241,9 +1136,10 @@ app.get('/api/documents', legacyJwtAuth, async (req: LegacyAuthRequest, res) => 
 app.post('/api/documents', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const data = req.body;
+    const companyId = data.companyId ? String(data.companyId) : req.legacyAuth!.companyId;
     const doc = await prisma.companyDocument.create({
       data: {
-        companyId: data.companyId,
+        companyId,
         title: data.title,
         category: data.category || 'POLICY',
         fileSize: data.fileSize || '2.1 MB',
@@ -1260,9 +1156,9 @@ app.post('/api/documents', legacyJwtAuth, async (req: LegacyAuthRequest, res) =>
 
 app.get('/api/holidays', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
-    const { companyId } = req.query;
+    const companyId = req.query.companyId ? String(req.query.companyId) : req.legacyAuth!.companyId;
     const holidays = await prisma.holiday.findMany({
-      where: { companyId: String(companyId) },
+      where: { companyId },
       orderBy: { date: 'asc' },
     });
     res.json(holidays);
@@ -1275,9 +1171,10 @@ app.get('/api/holidays', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
 app.post('/api/holidays', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const data = req.body;
+    const companyId = data.companyId ? String(data.companyId) : req.legacyAuth!.companyId;
     const hol = await prisma.holiday.create({
       data: {
-        companyId: data.companyId,
+        companyId,
         name: data.name,
         date: new Date(data.date),
         type: data.type || 'NATIONAL',
@@ -1292,9 +1189,9 @@ app.post('/api/holidays', legacyJwtAuth, async (req: LegacyAuthRequest, res) => 
 
 app.get('/api/announcements', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
-    const { companyId } = req.query;
+    const companyId = req.query.companyId ? String(req.query.companyId) : req.legacyAuth!.companyId;
     const announcements = await prisma.announcement.findMany({
-      where: { companyId: String(companyId) },
+      where: { companyId },
       orderBy: { createdAt: 'desc' },
     });
     res.json(announcements);
@@ -1307,9 +1204,10 @@ app.get('/api/announcements', legacyJwtAuth, async (req: LegacyAuthRequest, res)
 app.post('/api/announcements', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const data = req.body;
+    const companyId = data.companyId ? String(data.companyId) : req.legacyAuth!.companyId;
     const anc = await prisma.announcement.create({
       data: {
-        companyId: data.companyId,
+        companyId,
         title: data.title,
         content: data.content,
         priority: data.priority || 'NORMAL',
@@ -1326,9 +1224,9 @@ app.post('/api/announcements', legacyJwtAuth, async (req: LegacyAuthRequest, res
 
 app.get('/api/expenses', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
-    const { companyId } = req.query;
+    const companyId = req.query.companyId ? String(req.query.companyId) : req.legacyAuth!.companyId;
     const expenses = await prisma.expenseClaim.findMany({
-      where: { companyId: String(companyId) },
+      where: { companyId },
       orderBy: { submittedAt: 'desc' },
       include: { employee: true },
     });
@@ -1342,9 +1240,10 @@ app.get('/api/expenses', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
 app.post('/api/expenses', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const data = req.body;
+    const companyId = data.companyId ? String(data.companyId) : req.legacyAuth!.companyId;
     const exp = await prisma.expenseClaim.create({
       data: {
-        companyId: data.companyId,
+        companyId,
         employeeId: data.employeeId,
         title: data.title,
         category: data.category || 'TRAVEL',
@@ -1365,8 +1264,12 @@ app.post('/api/expenses', legacyJwtAuth, async (req: LegacyAuthRequest, res) => 
 app.post('/api/expenses/review', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const { id, status } = req.body;
+    const existing = await prisma.expenseClaim.findFirst({
+      where: { id: String(id), companyId: req.legacyAuth!.companyId },
+    });
+    if (!existing) return res.status(404).json({ error: 'Expense claim not found in your company.' });
     const exp = await prisma.expenseClaim.update({
-      where: { id },
+      where: { id: existing.id },
       data: { status },
     });
     res.json(exp);
@@ -1383,9 +1286,9 @@ app.post('/api/expenses/review', legacyJwtAuth, async (req: LegacyAuthRequest, r
 // GET and PUT settings were unauthenticated (anyone could overwrite company configuration).
 app.get('/api/audit-logs', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
-    const { companyId } = req.query;
+    const companyId = req.query.companyId ? String(req.query.companyId) : req.legacyAuth!.companyId;
     const logs = await prisma.auditLog.findMany({
-      where: { companyId: String(companyId) },
+      where: { companyId },
       orderBy: { timestamp: 'desc' },
       take: 200,
     });
@@ -1399,9 +1302,10 @@ app.get('/api/audit-logs', legacyJwtAuth, async (req: LegacyAuthRequest, res) =>
 app.post('/api/audit-logs', legacyJwtAuth, async (req: LegacyAuthRequest, res) => {
   try {
     const data = req.body;
+    const companyId = data.companyId ? String(data.companyId) : req.legacyAuth!.companyId;
     const log = await prisma.auditLog.create({
       data: {
-        companyId: data.companyId,
+        companyId,
         userId: data.userId || 'system',
         userName: data.userName || 'System',
         userRole: data.userRole || 'ADMIN',
