@@ -7,8 +7,8 @@ import type {
 } from '../types/workflowDesigner';
 import { 
   Company, User, Employee, Department, Designation, AttendanceRecord, 
-  LeaveType, LeaveRequest, PayrollRun, Payslip, JobPosting, JobApplicant, 
-  PerformanceGoal, Asset, CompanyDocument, Holiday, Announcement, ExpenseClaim, 
+  LeaveType, LeaveRequest, Payslip, JobPosting, JobApplicant, 
+  Asset, CompanyDocument, Holiday, Announcement, ExpenseClaim, 
   AuditLog, CompanySettings, AttendanceStatus, OrganizationStructure, AccessConfiguration, PermissionScope, WorkflowDefinition, WorkflowInstance, ApprovalInboxItem, WorkflowModule, AttendanceConfiguration, AttendanceRequestItem, PayrollConfiguration, PayrollEngineRun, PayrollLineDetail, Employee360, CommandCenterData, OrbitNotification, NotificationPreference, PerformanceWorkspace,
   SubscriptionPlan, SubscriptionStatusOverview, InvoiceRecord
 } from '../types';
@@ -108,8 +108,6 @@ export const api = {
   // Health
   checkHealth: () => fetchJSON<{ status: string; database: string }>(`${API_BASE}/health`),
 
-  // Auth
-  // DEPRECATED: Passwordless legacy login endpoint (/api/auth/login) has been retired.
   // Use loginV1 with email, password, and optional mfaCode.
   login: (_email: string) => 
     Promise.reject(new Error('Passwordless login has been retired. Please sign in with email and password.')),
@@ -238,7 +236,6 @@ export const api = {
     }),
 
   // Companies
-  getCompanies: () => fetchJSON<Company[]>(`${API_BASE}/companies`),
 
   getOrganization: async () => (await fetchJSON<ApiEnvelope<OrganizationStructure>>(`${API_BASE}/v1/organization`, { headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
   createOrganizationItem: async (kind: 'branches' | 'locations' | 'teams' | 'cost-centers' | 'grades' | 'departments' | 'designations', body: Record<string, unknown>) => (await fetchJSON<ApiEnvelope<unknown>>(`${API_BASE}/v1/organization/${kind}`, { method: 'POST', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` }, body: JSON.stringify(body) })).data,
@@ -475,7 +472,6 @@ export const api = {
   saveNotificationPreferences: async (preferences:NotificationPreference[]) => (await fetchJSON<ApiEnvelope<unknown>>(`${API_BASE}/v1/notifications/preferences`, { method:'PUT', headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` }, body:JSON.stringify({preferences}) })).data,
 
   // Employees
-  getEmployees: (companyId: string) => fetchJSON<Employee[]>(`${API_BASE}/employees?companyId=${companyId}`),
   getEmployeesV1: async () => {
     const result = await fetchJSON<ApiEnvelope<Employee[]>>(`${API_BASE}/v1/employees?page=1&pageSize=100`, {
       headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` },
@@ -486,11 +482,6 @@ export const api = {
       dateOfBirth: employee.dateOfBirth?.slice(0, 10),
     }));
   },
-  saveEmployee: (emp: Partial<Employee>) => 
-    fetchJSON<Employee>(`${API_BASE}/employees`, {
-      method: 'POST',
-      body: JSON.stringify(emp),
-    }),
   updateEmployeeLifecycle: async (id:string,body:{status:string;confirmationDate?:string|null;probationEndDate?:string|null;resignationDate?:string|null;lastWorkingDay?:string|null}) => (await fetchJSON<ApiEnvelope<Employee>>(`${API_BASE}/v1/employees/${id}/lifecycle`,{method:'PATCH',headers:{Authorization:`Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY)||''}`},body:JSON.stringify(body)})).data,
   updateEmployee: async (id:string,body:Partial<Pick<Employee,'employeeCode'|'firstName'|'lastName'|'email'|'phone'|'departmentId'|'designationId'|'reportingManagerId'|'dateOfJoining'|'employmentType'|'workLocation'|'workdayGpsTrackingEnabled'>>) => (await fetchJSON<ApiEnvelope<Employee>>(API_BASE + '/v1/employees/' + id,{method:'PATCH',headers:{Authorization:'Bearer ' + (localStorage.getItem(ACCESS_TOKEN_KEY)||'')},body:JSON.stringify(body)})).data,
   deleteEmployeeV1: async (id:string) => (await fetchJSON<ApiEnvelope<{deleted:boolean}>>(API_BASE + '/v1/employees/' + id,{method:'DELETE',headers:{Authorization:'Bearer ' + (localStorage.getItem(ACCESS_TOKEN_KEY)||'')}})).data,
@@ -510,10 +501,6 @@ export const api = {
         Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}`,
         'Idempotency-Key': crypto.randomUUID(),
       },
-    }),
-  deleteEmployee: (id: string) => 
-    fetchJSON<{ success: boolean }>(`${API_BASE}/employees/${id}`, {
-      method: 'DELETE',
     }),
   getFaceEnrollment: (employeeId: string) => fetchJSON<ApiEnvelope<{
     enrolled: boolean;
@@ -540,29 +527,16 @@ export const api = {
   }),
 
   // Departments
-  getDepartments: (companyId: string) => fetchJSON<Department[]>(`${API_BASE}/departments?companyId=${companyId}`),
   getDepartmentsV1: async () => (await fetchJSON<ApiEnvelope<Department[]>>(`${API_BASE}/v1/departments`, {
     headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` },
   })).data,
-  saveDepartment: (dept: Partial<Department>) => 
-    fetchJSON<Department>(`${API_BASE}/departments`, {
-      method: 'POST',
-      body: JSON.stringify(dept),
-    }),
 
   // Designations
-  getDesignations: (companyId: string) => fetchJSON<Designation[]>(`${API_BASE}/designations?companyId=${companyId}`),
   getDesignationsV1: async () => (await fetchJSON<ApiEnvelope<Designation[]>>(`${API_BASE}/v1/designations`, {
     headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` },
   })).data,
-  saveDesignation: (desig: Partial<Designation>) => 
-    fetchJSON<Designation>(`${API_BASE}/designations`, {
-      method: 'POST',
-      body: JSON.stringify(desig),
-    }),
 
   // Attendance
-  getAttendance: (companyId: string) => fetchJSON<AttendanceRecord[]>(`${API_BASE}/attendance?companyId=${companyId}`),
   getAttendanceV1: async (from?: string) => {
     const query = from ? `?from=${encodeURIComponent(from)}` : '';
     const result = await fetchJSON<ApiEnvelope<AttendanceRecord[]>>(`${API_BASE}/v1/attendance${query}`, {
@@ -570,50 +544,6 @@ export const api = {
     });
     return result.data.map(record => ({ ...record, date: record.date.slice(0, 10) }));
   },
-  saveAttendanceRecord: (record: any) => 
-    fetchJSON<AttendanceRecord>(`${API_BASE}/attendance`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` },
-      body: JSON.stringify(record),
-    }),
-  bulkMarkAttendance: (records: any[]) => 
-    fetchJSON<{ count: number }>(`${API_BASE}/attendance/bulk`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` },
-      body: JSON.stringify({ records }),
-    }),
-  // Leaves
-  getLeaveTypes: (companyId: string) => fetchJSON<LeaveType[]>(`${API_BASE}/leaves/types?companyId=${companyId}`),
-  saveLeaveType: (leaveType: Partial<LeaveType>, adminUserId: string) =>
-    fetchJSON<LeaveType>(`${API_BASE}/leaves/types`, {
-      method: 'POST',
-      body: JSON.stringify({ ...leaveType, adminUserId }),
-    }),
-  deleteLeaveType: (id: string, adminUserId: string) =>
-    fetchJSON<{ success: boolean }>(`${API_BASE}/leaves/types/${id}`, {
-      method: 'DELETE',
-      body: JSON.stringify({ adminUserId }),
-    }),
-  getLeaveRequests: (companyId: string) => fetchJSON<LeaveRequest[]>(`${API_BASE}/leaves/requests?companyId=${companyId}`),
-  applyLeave: (req: any) => 
-    fetchJSON<LeaveRequest>(`${API_BASE}/leaves/apply`, {
-      method: 'POST',
-      body: JSON.stringify(req),
-    }),
-  reviewLeave: (id: string, status: string, approvedBy: string, reviewerUserId: string, reviewerComment?: string) =>
-    fetchJSON<LeaveRequest>(`${API_BASE}/leaves/review`, {
-      method: 'POST',
-      body: JSON.stringify({ id, status, approvedBy, reviewerUserId, reviewerComment }),
-    }),
-
-  // Payroll
-  getPayrollRuns: (companyId: string) => fetchJSON<PayrollRun[]>(`${API_BASE}/payroll/runs?companyId=${companyId}`),
-  getPayslips: (companyId: string) => fetchJSON<Payslip[]>(`${API_BASE}/payroll/payslips?companyId=${companyId}`),
-  generatePayroll: (companyId: string, month: string) => 
-    fetchJSON<{ run: PayrollRun; count: number }>(`${API_BASE}/payroll/generate`, {
-      method: 'POST',
-      body: JSON.stringify({ companyId, month }),
-    }),
 
   // Recruitment
   getRecruitmentWorkspace: async () => (await fetchJSON<ApiEnvelope<{jobs: JobPosting[]; applicants: JobApplicant[]}>>(`${API_BASE}/v1/recruitment`, { headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
@@ -725,85 +655,8 @@ export const api = {
   },
   getAttendanceRoute: async (recordId:string) => (await fetchJSON<ApiEnvelope<import('../types').AttendanceRoute>>(`${API_BASE}/v1/attendance/${recordId}/route`,{headers:{Authorization:`Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY)||''}`}})).data,
   getCompanyDocumentFile: (id:string) => fetchProtectedFile(`${API_BASE}/v1/operations/company-documents/${id}/file`),
-  getJobs: (companyId: string) => fetchJSON<JobPosting[]>(`${API_BASE}/recruitment/jobs?companyId=${companyId}`),
-  saveJob: (job: any) => 
-    fetchJSON<JobPosting>(`${API_BASE}/recruitment/jobs`, {
-      method: 'POST',
-      body: JSON.stringify(job),
-    }),
-  getApplicants: (companyId: string) => fetchJSON<JobApplicant[]>(`${API_BASE}/recruitment/applicants?companyId=${companyId}`),
-  advanceApplicant: (id: string, stage: string) => 
-    fetchJSON<JobApplicant>(`${API_BASE}/recruitment/applicants/advance`, {
-      method: 'POST',
-      body: JSON.stringify({ id, stage }),
-    }),
-
-  // Performance
-  getGoals: (companyId: string) => fetchJSON<PerformanceGoal[]>(`${API_BASE}/performance/goals?companyId=${companyId}`),
-  saveGoal: (goal: any) => 
-    fetchJSON<PerformanceGoal>(`${API_BASE}/performance/goals`, {
-      method: 'POST',
-      body: JSON.stringify(goal),
-    }),
-
-  // Assets
-  getAssets: (companyId: string) => fetchJSON<Asset[]>(`${API_BASE}/assets?companyId=${companyId}`),
-  saveAsset: (asset: any) => 
-    fetchJSON<Asset>(`${API_BASE}/assets`, {
-      method: 'POST',
-      body: JSON.stringify(asset),
-    }),
-
-  // Documents
-  getDocuments: (companyId: string) => fetchJSON<CompanyDocument[]>(`${API_BASE}/documents?companyId=${companyId}`),
-  saveDocument: (doc: any) => 
-    fetchJSON<CompanyDocument>(`${API_BASE}/documents`, {
-      method: 'POST',
-      body: JSON.stringify(doc),
-    }),
-
-  // Holidays & Announcements
-  getHolidays: (companyId: string) => fetchJSON<Holiday[]>(`${API_BASE}/holidays?companyId=${companyId}`),
-  saveHoliday: (hol: any) => 
-    fetchJSON<Holiday>(`${API_BASE}/holidays`, {
-      method: 'POST',
-      body: JSON.stringify(hol),
-    }),
-  getAnnouncements: (companyId: string) => fetchJSON<Announcement[]>(`${API_BASE}/announcements?companyId=${companyId}`),
-  saveAnnouncement: (anc: any) => 
-    fetchJSON<Announcement>(`${API_BASE}/announcements`, {
-      method: 'POST',
-      body: JSON.stringify(anc),
-    }),
-
-  // Expenses
-  getExpenses: (companyId: string) => fetchJSON<ExpenseClaim[]>(`${API_BASE}/expenses?companyId=${companyId}`),
-  submitExpense: (exp: any) => 
-    fetchJSON<ExpenseClaim>(`${API_BASE}/expenses/submit`, {
-      method: 'POST',
-      body: JSON.stringify(exp),
-    }),
-  reviewExpense: (id: string, status: string) => 
-    fetchJSON<ExpenseClaim>(`${API_BASE}/expenses/review`, {
-      method: 'POST',
-      body: JSON.stringify({ id, status }),
-    }),
-
-  // Audit Logs
-  getAuditLogs: (companyId: string) => fetchJSON<AuditLog[]>(`${API_BASE}/audit-logs?companyId=${companyId}`),
-  logAudit: (log: any) => 
-    fetchJSON<AuditLog>(`${API_BASE}/audit-logs`, {
-      method: 'POST',
-      body: JSON.stringify(log),
-    }),
 
   // Settings
-  getSettings: (companyId: string) => fetchJSON<CompanySettings>(`${API_BASE}/settings/${companyId}`),
-  saveSettings: (companyId: string, settings: any) => 
-    fetchJSON<CompanySettings>(`${API_BASE}/settings/${companyId}`, {
-      method: 'PUT',
-      body: JSON.stringify(settings),
-    }),
 
   universalSearch: async (q: string) => (await fetchJSON<ApiEnvelope<Array<{ type: string; id: string; title: string; subtitle: string; route: string }>>>(`${API_BASE}/v1/search?q=${encodeURIComponent(q)}`, { headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
   getReportCatalog: async () => (await fetchJSON<ApiEnvelope<Array<{ key: string; name: string }>>>(`${API_BASE}/v1/reports/catalog`, { headers: { Authorization: `Bearer ${localStorage.getItem(ACCESS_TOKEN_KEY) || ''}` } })).data,
