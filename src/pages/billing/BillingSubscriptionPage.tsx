@@ -729,7 +729,7 @@ export const BillingSubscriptionPage: React.FC = () => {
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>SOC-2 Audit Trails & Compliance Engine</span>
+                  <span>Detailed Audit Trails & Compliance Engine</span>
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -745,7 +745,7 @@ export const BillingSubscriptionPage: React.FC = () => {
                 </li>
                 <li className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                  <span>Dedicated Manager & 24/7 SLA</span>
+                  <span>Priority support from the founding team</span>
                 </li>
               </ul>
             </div>

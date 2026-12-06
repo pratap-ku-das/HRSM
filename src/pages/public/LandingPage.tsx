@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowRight, BarChart3, CalendarCheck, Check, ChevronRight,
   CircleCheck, CreditCard, FileText, Fingerprint, Globe2, Menu, Play,
-  Headphones, LockKeyhole, Mail, Receipt, ShieldCheck, Sparkles, Star,
+  Headphones, LockKeyhole, Mail, Receipt, ShieldCheck, Sparkles,
   Target, TrendingUp, Users, X, Zap, Phone, ChevronDown, HelpCircle,
 } from 'lucide-react';
 import { BrandCredit } from '../../components/BrandCredit';
@@ -58,13 +58,6 @@ const activity = [
   { initials: 'AP', name: 'Ananya Patel', event: 'Leave approved', time: '2m', color: '#7c3aed' },
   { initials: 'RK', name: 'Rohan Kumar', event: 'Payroll processed', time: '8m', color: '#0891b2' },
   { initials: 'SM', name: 'Sara Mehta', event: 'Onboarding complete', time: '14m', color: '#ea580c' },
-];
-
-const testimonials = [
-  { quote: 'OrbitHR replaced spreadsheets and scattered approvals with one workflow our entire team understands.', name: 'Meera Iyer', role: 'Head of People, Bengaluru', initials: 'MI' },
-  { quote: 'Payroll, attendance, and leave now move together. Our month-end work is calmer and far more visible.', name: 'Arjun Malhotra', role: 'Operations Director, Gurugram', initials: 'AM' },
-  { quote: 'Employees adopted the mobile experience immediately. It feels simple without sacrificing HR control.', name: 'Kavya Reddy', role: 'HR Manager, Hyderabad', initials: 'KR' },
-  { quote: 'The onboarding flow gives every new teammate a polished first day and gives us a complete audit trail.', name: 'Rohit Shah', role: 'Founder, Ahmedabad', initials: 'RS' },
 ];
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -139,8 +132,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <button className="lp-secondary" onClick={onNavigateToApp}><span><Play size={14} fill="currentColor" /></span> Explore the live product</button>
             </div>
             <div className="lp-proof">
-              <div className="lp-faces"><span>AK</span><span>PM</span><span>RS</span><span>+2k</span></div>
-              <div><strong>Loved by growing teams</strong><small>No credit card · Setup in minutes</small></div>
+              <div><strong>14-day free trial</strong><small>Setup in minutes · Cancel anytime</small></div>
             </div>
           </div>
 
@@ -182,7 +174,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         <section className="lp-trust">
-          <div className="lp-trust-companies"><span>BUILT FOR AMBITIOUS TEAMS IN BHUBANESWAR &amp; ACROSS INDIA</span><div><b>finbox</b><b>PIXELCRAFT</b><b>northstar</b><b>WAVEFORM</b><b>kernl.</b></div></div>
+          <div className="lp-trust-companies"><span>BUILT FOR AMBITIOUS TEAMS IN BHUBANESWAR &amp; ACROSS INDIA</span></div>
           <div className="lp-trust-metrics"><div><TrendingUp /><strong>99.9%</strong><small>uptime target</small></div><div><LockKeyhole /><strong>Encrypted</strong><small>in transit & at rest</small></div><a href="tel:+919348532113" style={{ textDecoration: 'none', color: 'inherit' }}>
             <div><Headphones /><strong>+91 9348532113</strong><small>India-based support</small></div>
           </a></div>
@@ -229,13 +221,6 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         <section className="lp-security" id="solutions">
           <div className="lp-security-copy"><span><ShieldCheck /></span><div><small>Enterprise-ready by design</small><h2>Built in India.<br />Protected at every layer.</h2></div></div>
           <div className="lp-security-points"><div><Fingerprint /><strong>Role-based access</strong><small>Fine-grained permissions</small></div><div><Globe2 /><strong>India data residency</strong><small>DPDP-ready controls</small></div><div><FileText /><strong>Complete audit trail</strong><small>Every action accounted for</small></div></div>
-        </section>
-
-        <section className="lp-reviews" id="reviews">
-          <div className="lp-reviews-head"><div><span className="lp-kicker">Illustrative customer feedback</span><h2>Built for people<br /><em>who build great teams.</em></h2></div><p>Representative feedback showing the outcomes OrbitHR is designed to create for modern Indian workplaces.</p></div>
-          <div className="lp-review-grid">
-            {testimonials.map(review => <article className="lp-review-card" key={review.name}><div className="lp-stars" aria-label="5 out of 5 stars">{Array.from({ length: 5 }).map((_, index) => <Star key={index} size={15} fill="currentColor" />)}</div><blockquote>“{review.quote}”</blockquote><div className="lp-review-person"><span>{review.initials}</span><div><strong>{review.name}</strong><small>{review.role}</small></div></div></article>)}
-          </div>
         </section>
 
         <section className="lp-pricing" id="pricing">
@@ -397,11 +382,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <li><Check /> Unlimited employees</li>
                   <li><Check /> Everything in Growth</li>
                   {billing === 'annual' && <li><Check /> <strong>365 Days Guaranteed Access</strong></li>}
-                  <li><Check /> SOC-2 audit trails & compliance calendar</li>
+                  <li><Check /> Detailed audit trails & compliance calendar</li>
                   <li><Check /> Multi-branch & cost center allocation</li>
                   <li><Check /> Performance review & OKR engine</li>
                   <li><Check /> Statutory reminder background daemons</li>
-                  <li><Check /> Dedicated account manager & 24/7 SLA</li>
+                  <li><Check /> Priority support from the founding team</li>
                 </ul>
               </div>
               <button className="lp-primary mt-8 w-full" onClick={() => handleSelectPlan('BUSINESS')}>
@@ -502,7 +487,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </div>
         <div className="lp-footer-bottom">
           <BrandCredit compact light />
-          <small>© 2026 BalajiOne Enterprises · Bhubaneswar, Odisha &amp; Bengaluru, India</small>
+          <small>© 2026 BalajiOne Enterprises · Bhubaneswar, Odisha, India</small>
         </div>
       </footer>
     </div>

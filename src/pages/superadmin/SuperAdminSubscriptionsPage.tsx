@@ -309,7 +309,7 @@ export const SuperAdminSubscriptionsPage: React.FC = () => {
             </h3>
             <p className="text-xs text-slate-400 mt-1">
               Directly grant or adjust subscription tier for <strong className="text-white">{selectedCompany.name}</strong>.
-              All administrative overrides are logged in the SOC-2 audit stream.
+              All administrative overrides are logged in the audit trail.
             </p>
 
             <div className="mt-5 space-y-4 text-xs">

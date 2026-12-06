@@ -186,7 +186,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
     {
       id: 'audit',
-      label: 'Audit Trail (SOC-2)',
+      label: 'Audit Trail',
       icon: ShieldCheck,
       badge: null,
       section: 'SECURITY & SYSTEM'
