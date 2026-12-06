@@ -301,8 +301,10 @@ const Privacy: React.FC = () => (
 
     <H2>6. Where data is stored</H2>
     <p>
-      Customer workspace data is stored on {L.dataRegion}. Our email and mobile-notification providers may process
-      limited data, such as an email address, a notification's content or a device token, on servers outside India.
+      Customer workspace data is stored on {L.dataRegion}, which is outside India. By using the Service, the
+      Customer agrees to this transfer, which we make as permitted under the Digital Personal Data Protection Act,
+      2023. Our email and mobile-notification providers may also process limited data, such as an email address, a
+      notification's content or a device token, on servers outside India.
     </p>
 
     <H2>7. How we protect data</H2>

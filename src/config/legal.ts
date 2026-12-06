@@ -25,7 +25,7 @@ export const LEGAL = {
   gstRegistered: false,
 
   /** Where customer workspace data is stored. */
-  dataRegion: 'Amazon Web Services (AWS), Mumbai region (ap-south-1), India',
+  dataRegion: 'Amazon Web Services (AWS), Stockholm region (eu-north-1), Sweden',
 
   trialDays: 14,
   /** Days of continued access after a failed renewal (matches GRACE_PERIOD_DAYS on the server). */
