@@ -18,6 +18,7 @@ import { api } from '../../services/api';
 import { openRazorpayCheckout } from '../../utils/razorpay';
 import { useToast } from '../../context/ToastContext';
 import type { SubscriptionStatusOverview, InvoiceRecord } from '../../types';
+import { billingActionFor } from './billingActions';
 
 export const BillingSubscriptionPage: React.FC = () => {
   const toast = useToast();
@@ -189,11 +190,14 @@ export const BillingSubscriptionPage: React.FC = () => {
   const handleCancelSubscription = async () => {
     try {
       setIsCancelling(true);
+      const wasTrialAutopay = billingActionFor(statusOverview) === 'cancel-trial-autopay';
       await api.cancelSubscription(cancelReason);
       toast.showToast({
         type: 'success',
-        title: 'Cancellation Scheduled',
-        message: 'Your subscription will remain active until the end of the billing period.',
+        title: wasTrialAutopay ? 'Autopay Cancelled' : 'Cancellation Scheduled',
+        message: wasTrialAutopay
+          ? 'You will not be charged when the trial ends. Your trial stays available until then.'
+          : 'Your subscription will remain active until the end of the billing period.',
       });
       setCancelModalOpen(false);
       await loadBillingData();
@@ -239,6 +243,13 @@ export const BillingSubscriptionPage: React.FC = () => {
 
   const currentPlanCode = statusOverview?.plan?.code || 'GROWTH';
   const currentStatus = statusOverview?.status || 'TRIAL';
+  const billingAction = billingActionFor(statusOverview);
+  const isTrialCancellation = billingAction === 'cancel-trial-autopay';
+  const accessUntilIso =
+    currentStatus === 'TRIAL'
+      ? statusOverview?.trialEndsAt || statusOverview?.currentPeriodEnd
+      : statusOverview?.currentPeriodEnd || statusOverview?.trialEndsAt;
+  const accessUntil = accessUntilIso ? new Date(accessUntilIso).toLocaleDateString('en-IN') : '';
 
   return (
     <div className="space-y-8 max-w-6xl mx-auto pb-12">
@@ -359,10 +370,14 @@ export const BillingSubscriptionPage: React.FC = () => {
           </div>
 
           <div className="flex flex-col justify-center items-start md:items-end gap-2">
-            {statusOverview?.cancelAtPeriodEnd ? (
+            {billingAction === 'mandate-cancelled' ? (
+              <span className="text-xs text-amber-300 font-medium block text-right">
+                Autopay cancelled — access until {accessUntil || 'the end of the current period'}
+              </span>
+            ) : billingAction === 'resume' ? (
               <div className="space-y-2 text-right">
                 <span className="text-xs text-amber-300 font-medium block">
-                  Cancels on period end ({statusOverview.currentPeriodEnd ? new Date(statusOverview.currentPeriodEnd).toLocaleDateString('en-IN') : ''})
+                  Cancels on period end ({accessUntil})
                 </span>
                 <button
                   onClick={handleResumeSubscription}
@@ -371,14 +386,26 @@ export const BillingSubscriptionPage: React.FC = () => {
                   Resume Renewal
                 </button>
               </div>
-            ) : currentStatus === 'ACTIVE' ? (
+            ) : billingAction === 'cancel-renewal' ? (
               <button
                 onClick={() => setCancelModalOpen(true)}
                 className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-rose-400 bg-slate-800/80 hover:bg-rose-500/10 border border-slate-700 hover:border-rose-500/30 transition-colors"
               >
                 Cancel Renewal
               </button>
-            ) : currentStatus === 'TRIAL' ? (
+            ) : billingAction === 'cancel-trial-autopay' ? (
+              <div className="space-y-2 text-right">
+                <span className="text-xs text-emerald-300 font-medium block">
+                  Autopay set up{accessUntil ? ` — first charge on ${accessUntil}` : ''}
+                </span>
+                <button
+                  onClick={() => setCancelModalOpen(true)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-rose-400 bg-slate-800/80 hover:bg-rose-500/10 border border-slate-700 hover:border-rose-500/30 transition-colors"
+                >
+                  Cancel Autopay
+                </button>
+              </div>
+            ) : billingAction === 'setup-autopay' ? (
               <button
                 onClick={handleSetupAutopay}
                 disabled={Boolean(processingPlan)}
@@ -824,12 +851,12 @@ export const BillingSubscriptionPage: React.FC = () => {
           <div className="w-full max-w-md rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl">
             <h3 className="text-lg font-bold text-white flex items-center gap-2">
               <AlertTriangle className="w-5 h-5 text-amber-400" />
-              Cancel Recurring Subscription?
+              {isTrialCancellation ? 'Cancel Trial Autopay?' : 'Cancel Recurring Subscription?'}
             </h3>
             <p className="text-xs text-slate-400 mt-2 leading-relaxed">
-              Your subscription will remain active until the end of your current billing period (
-              {statusOverview?.currentPeriodEnd ? new Date(statusOverview.currentPeriodEnd).toLocaleDateString('en-IN') : 'current cycle'}
-              ). You will not be billed again.
+              {isTrialCancellation
+                ? `Your autopay mandate will be cancelled now, so you will not be charged when the trial ends. You can keep using your trial until ${accessUntil || 'it ends'}.`
+                : `Your subscription will remain active until the end of your current billing period (${accessUntil || 'current cycle'}). You will not be billed again.`}
             </p>
 
             <div className="mt-4">
