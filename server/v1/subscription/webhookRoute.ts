@@ -18,9 +18,9 @@ export function createRazorpayWebhookRouter(prisma: PrismaClient) {
 
     const webhookSecret = razorpayService.getWebhookSecret() || process.env.RAZORPAY_WEBHOOK_SECRET;
 
-    // SEC-FIX: Fail CLOSED — require both a configured secret AND a signature.
-    // In production, reject unconfigured webhooks with 503.
-    if (!webhookSecret && process.env.NODE_ENV === 'production') {
+    // Fail closed in every environment: require a configured secret AND a signature.
+    // (Not gated on NODE_ENV — the EC2 deployment does not set NODE_ENV=production.)
+    if (!webhookSecret) {
       console.error('[RAZORPAY_WEBHOOK_ERROR] RAZORPAY_WEBHOOK_SECRET is not configured — rejecting webhook.');
       return res.status(503).json({ error: 'Webhook endpoint is not configured on this server.' });
     }

@@ -95,7 +95,6 @@ export const BillingSubscriptionPage: React.FC = () => {
         razorpay_subscription_id: paymentResponse.razorpay_subscription_id,
         razorpay_order_id: paymentResponse.razorpay_order_id,
         razorpay_signature: paymentResponse.razorpay_signature,
-        planCode,
       });
 
       toast.showToast({
@@ -128,10 +127,9 @@ export const BillingSubscriptionPage: React.FC = () => {
     try {
       const planCode = (currentPlanCode as 'STARTER' | 'GROWTH' | 'BUSINESS') || 'STARTER';
       setProcessingPlan(planCode);
-      const remainingDays = statusOverview?.daysRemaining || 14;
+      // The server keeps the existing trial end date; it is not chosen by the client.
       const checkoutData = await api.initiateSubscriptionCheckout(planCode, {
         withTrial: true,
-        trialDays: remainingDays,
       });
 
       const paymentResponse = await openRazorpayCheckout({
@@ -166,9 +164,6 @@ export const BillingSubscriptionPage: React.FC = () => {
         razorpay_subscription_id: paymentResponse.razorpay_subscription_id || checkoutData.subscriptionId,
         razorpay_order_id: paymentResponse.razorpay_order_id || checkoutData.orderId,
         razorpay_signature: paymentResponse.razorpay_signature,
-        planCode,
-        isTrialAutopay: true,
-        trialDays: remainingDays,
       });
 
       toast.showToast({

@@ -314,10 +314,33 @@ export async function getCompanySubscription(
   };
 }
 
+type BillingError = Error & { status: number; code: string };
+
+function billingError(message: string, status: number, code: string): BillingError {
+  return Object.assign(new Error(message), { status, code });
+}
+
+/** Maps a plan code (including yearly variants) to the Company.plan tier. */
+export function planTierForCode(code: string): 'STARTER' | 'GROWTH' | 'BUSINESS' | 'ENTERPRISE' {
+  const upper = code.toUpperCase();
+  if (upper.startsWith('BUSINESS')) return 'BUSINESS';
+  if (upper.startsWith('GROWTH')) return 'GROWTH';
+  if (upper.startsWith('ENTERPRISE')) return 'ENTERPRISE';
+  return 'STARTER';
+}
+
 /**
  * Initializes a checkout subscription request.
- * Creates a recurring subscription in Razorpay (or prepares the checkout order)
- * and returns the client-safe configuration for Razorpay Checkout modal.
+ *
+ * Creates a recurring subscription (or a one-off order) in Razorpay and records a
+ * server-side SubscriptionCheckout holding the plan, amount, trial end and owning
+ * company. Activation later trusts only that record. Nothing on the live
+ * CompanySubscription changes here, so starting and abandoning a checkout grants
+ * nothing.
+ *
+ * The trial window is decided here, not by the client: a company in an unexpired
+ * trial keeps its existing trial end, a company with no subscription yet gets
+ * TRIAL_PERIOD_DAYS, and any other company cannot start a trial checkout.
  */
 export async function initializeSubscriptionCheckout(
   prisma: PrismaClient,
@@ -325,7 +348,6 @@ export async function initializeSubscriptionCheckout(
   planCode: string,
   options?: {
     withTrial?: boolean;
-    trialDays?: number;
   }
 ): Promise<{
   subscriptionId?: string;
@@ -363,98 +385,110 @@ export async function initializeSubscriptionCheckout(
 
   const keyId = razorpayService.getKeyId();
   const rzp = razorpayService.getClient();
+  if (!rzp || !keyId) {
+    throw billingError(
+      'Online billing is not configured on this server. Please contact support.',
+      503,
+      'BILLING_NOT_CONFIGURED'
+    );
+  }
 
-  let razorpaySubscriptionId: string | undefined;
-  let fallbackOrderId: string | undefined;
   const withTrial = Boolean(options?.withTrial);
-  const trialDays = options?.trialDays ?? TRIAL_PERIOD_DAYS;
   const now = new Date();
-  const trialEndsAtDate = new Date(now.getTime() + trialDays * 86_400_000);
-  const isYearly = plan.billingCycle === 'yearly' || upperCode.endsWith('_YEARLY');
-
-  // If Razorpay client is initialized and a Plan ID is available or can be generated
-  if (rzp && keyId) {
-    const configuredPlanId = razorpayService.getPlanIdForCode(upperCode) || plan.razorpayPlanId;
-
-    if (configuredPlanId && !configuredPlanId.includes('/')) {
-      // Use configured recurring subscription plan ID
-      try {
-        const subPayload: any = {
-          plan_id: configuredPlanId,
-          total_count: isYearly ? 5 : 60, // 5 years yearly or 5 years monthly recurring
-          quantity: 1,
-          customer_notify: 1,
-          notes: {
-            companyId: company.id,
-            companySlug: company.slug,
-            planCode: plan.code,
-            billingCycle: plan.billingCycle,
-            isTrialAutopay: withTrial ? 'true' : 'false',
-            trialDays: String(trialDays),
-          },
-        };
-
-        if (withTrial) {
-          // Recurring billing begins automatically after trial completes
-          subPayload.start_at = Math.floor(trialEndsAtDate.getTime() / 1000);
-        }
-
-        const rzpSub: any = await rzp.subscriptions.create(subPayload);
-        razorpaySubscriptionId = rzpSub.id;
-      } catch (err: any) {
-        console.warn('[RAZORPAY_SUB_CREATE_FALLBACK] Could not create recurring subscription via plan_id:', err?.message);
-      }
-    }
-
-    // Fallback: If plan_id is missing/placeholder or recurring creation fails for immediate payment,
-    // create a standard Razorpay checkout Order (in paise) so checkout can still complete.
-    if (!razorpaySubscriptionId && !withTrial) {
-      try {
-        const order: any = await rzp.orders.create({
-          amount: plan.price * 100, // in paise
-          currency: 'INR',
-          receipt: `rcpt_sub_${company.slug.slice(0, 10)}_${Date.now().toString(36)}`,
-          notes: {
-            companyId: company.id,
-            planCode: plan.code,
-            billingCycle: plan.billingCycle,
-            type: 'SUBSCRIPTION_AUTHORIZATION',
-            isTrialAutopay: 'false',
-          },
-        });
-        fallbackOrderId = order.id;
-      } catch (orderErr: any) {
-        console.error('[RAZORPAY_ORDER_CREATE_ERROR]', orderErr?.message);
-      }
+  let trialEndsAt: Date | null = null;
+  if (withTrial) {
+    const current = await prisma.companySubscription.findUnique({ where: { companyId } });
+    if (!current) {
+      trialEndsAt = new Date(now.getTime() + TRIAL_PERIOD_DAYS * 86_400_000);
+    } else if (current.status === 'TRIAL' && current.trialEndsAt && current.trialEndsAt > now) {
+      trialEndsAt = current.trialEndsAt;
+    } else {
+      throw billingError(
+        'The free trial is no longer available for this workspace. Choose "Pay now" to subscribe.',
+        409,
+        'TRIAL_NOT_AVAILABLE'
+      );
     }
   }
 
-  // Update or prepare CompanySubscription record
-  await prisma.companySubscription.upsert({
-    where: { companyId },
-    create: {
+  const isYearly = plan.billingCycle === 'yearly' || upperCode.endsWith('_YEARLY');
+  let razorpaySubscriptionId: string | undefined;
+  let orderId: string | undefined;
+
+  const configuredPlanId = razorpayService.getPlanIdForCode(upperCode) || plan.razorpayPlanId;
+  if (configuredPlanId && !configuredPlanId.includes('/')) {
+    try {
+      const subPayload: any = {
+        plan_id: configuredPlanId,
+        total_count: isYearly ? 5 : 60, // 5 years of yearly or monthly renewals
+        quantity: 1,
+        customer_notify: 1,
+        // Notes are written by this server and echoed back in signed webhooks.
+        notes: {
+          companyId: company.id,
+          companySlug: company.slug,
+          planCode: plan.code,
+          billingCycle: plan.billingCycle,
+          isTrialAutopay: withTrial ? 'true' : 'false',
+          ...(trialEndsAt && { trialEndsAt: trialEndsAt.toISOString() }),
+        },
+      };
+      if (trialEndsAt) {
+        // Recurring billing begins automatically when the trial ends.
+        subPayload.start_at = Math.floor(trialEndsAt.getTime() / 1000);
+      }
+      const rzpSub: any = await rzp.subscriptions.create(subPayload);
+      razorpaySubscriptionId = rzpSub.id;
+    } catch (err: any) {
+      console.warn('[RAZORPAY_SUB_CREATE_FALLBACK] Could not create recurring subscription via plan_id:', err?.message);
+    }
+  }
+
+  // A trial needs a recurring mandate; only immediate payments may fall back to an order.
+  if (!razorpaySubscriptionId && !withTrial) {
+    try {
+      const order: any = await rzp.orders.create({
+        amount: plan.price * 100, // in paise
+        currency: 'INR',
+        receipt: `rcpt_sub_${company.slug.slice(0, 10)}_${Date.now().toString(36)}`,
+        notes: {
+          companyId: company.id,
+          planCode: plan.code,
+          billingCycle: plan.billingCycle,
+          type: 'SUBSCRIPTION_AUTHORIZATION',
+          isTrialAutopay: 'false',
+        },
+      });
+      orderId = order.id;
+    } catch (orderErr: any) {
+      console.error('[RAZORPAY_ORDER_CREATE_ERROR]', orderErr?.message);
+    }
+  }
+
+  if (!razorpaySubscriptionId && !orderId) {
+    throw billingError(
+      'Could not start the Razorpay checkout. Please try again in a moment.',
+      502,
+      'CHECKOUT_UNAVAILABLE'
+    );
+  }
+
+  await prisma.subscriptionCheckout.create({
+    data: {
       companyId,
       planId: plan.id,
-      razorpaySubscriptionId: razorpaySubscriptionId || null,
-      status: withTrial ? 'TRIAL' : 'PENDING',
-      trialEndsAt: withTrial ? trialEndsAtDate : null,
-      currentPeriodStart: now,
-      currentPeriodEnd: withTrial ? trialEndsAtDate : null,
-    },
-    update: {
-      planId: plan.id,
-      razorpaySubscriptionId: razorpaySubscriptionId || undefined,
-      ...(withTrial && {
-        trialEndsAt: trialEndsAtDate,
-        currentPeriodEnd: trialEndsAtDate,
-      }),
+      razorpaySubscriptionId: razorpaySubscriptionId ?? null,
+      razorpayOrderId: orderId ?? null,
+      isTrialAutopay: withTrial,
+      trialEndsAt,
+      amount: plan.price,
     },
   });
 
   return {
     subscriptionId: razorpaySubscriptionId,
-    orderId: fallbackOrderId,
-    keyId: keyId || 'rzp_test_placeholder',
+    orderId,
+    keyId,
     amount: plan.price * 100,
     currency: 'INR',
     planCode: plan.code,
@@ -463,14 +497,21 @@ export async function initializeSubscriptionCheckout(
     companyName: company.name,
     companyEmail: company.email,
     isTrialAutopay: withTrial,
-    trialDays,
-    trialEndsAt: trialEndsAtDate.toISOString(),
+    trialDays: trialEndsAt
+      ? Math.max(1, Math.ceil((trialEndsAt.getTime() - now.getTime()) / 86_400_000))
+      : undefined,
+    trialEndsAt: trialEndsAt?.toISOString(),
   };
 }
 
 /**
- * Verifies Razorpay checkout signature and activates the company's subscription.
- * Never activates based solely on frontend report; verifies HMAC-SHA256 signature server-side.
+ * Verifies a Razorpay checkout signature and activates the subscription.
+ *
+ * The signature proves Razorpay authorized `razorpay_payment_id` for the given
+ * subscription or order. That id must resolve to a SubscriptionCheckout this server
+ * issued to the caller's company; plan, amount and trial end come from that record.
+ * Each checkout completes once and is bound to its payment, so replaying a verified
+ * payment is a no-op and cannot extend, transfer or upgrade a subscription.
  */
 export async function verifyAndActivateSubscription(
   prisma: PrismaClient,
@@ -480,48 +521,28 @@ export async function verifyAndActivateSubscription(
     razorpay_subscription_id?: string;
     razorpay_order_id?: string;
     razorpay_signature: string;
-    planCode: string;
-    isTrialAutopay?: boolean;
-    trialDays?: number;
   }
 ): Promise<{ success: boolean; status: SubscriptionStatus; message: string }> {
-  const {
-    razorpay_payment_id,
-    razorpay_subscription_id,
-    razorpay_order_id,
-    razorpay_signature,
-    planCode,
-    isTrialAutopay,
-    trialDays,
-  } = params;
+  const { razorpay_payment_id, razorpay_signature } = params;
+  // A subscription checkout is identified by its subscription id; an order id is used
+  // only when no subscription id is supplied.
+  const razorpay_subscription_id = params.razorpay_subscription_id || undefined;
+  const razorpay_order_id = razorpay_subscription_id ? undefined : params.razorpay_order_id || undefined;
 
   if (!razorpay_payment_id || !razorpay_signature) {
     throw new Error('Payment ID and cryptographic signature are required.');
   }
-
-  // Verify signature
-  let isValid = false;
-  if (razorpay_subscription_id) {
-    isValid = razorpayService.verifySubscriptionPaymentSignature(
-      razorpay_payment_id,
-      razorpay_subscription_id,
-      razorpay_signature
-    );
-  } else if (razorpay_order_id) {
-    isValid = razorpayService.verifyOrderPaymentSignature(
-      razorpay_order_id,
-      razorpay_payment_id,
-      razorpay_signature
+  if (!razorpay_subscription_id && !razorpay_order_id) {
+    throw billingError(
+      'A razorpay_subscription_id or razorpay_order_id is required.',
+      400,
+      'INVALID_PAYMENT_DATA'
     );
   }
 
-  // In test/development environment without configured secret or mock verification
-  if (!isValid && (!process.env.RAZORPAY_KEY_SECRET || process.env.NODE_ENV === 'test')) {
-    // Check if test signature is provided
-    if (razorpay_signature === 'test_mock_valid_signature') {
-      isValid = true;
-    }
-  }
+  const isValid = razorpay_subscription_id
+    ? razorpayService.verifySubscriptionPaymentSignature(razorpay_payment_id, razorpay_subscription_id, razorpay_signature)
+    : razorpayService.verifyOrderPaymentSignature(razorpay_order_id!, razorpay_payment_id, razorpay_signature);
 
   if (!isValid) {
     await prisma.paymentHistory.create({
@@ -536,33 +557,68 @@ export async function verifyAndActivateSubscription(
       },
     }).catch(() => undefined);
 
-    throw new Error('Payment signature verification failed. Subscription not activated.');
+    throw billingError('Payment signature verification failed. Subscription not activated.', 400, 'VERIFICATION_FAILED');
   }
 
-  // Signature is verified. Retrieve trusted plan info
-  const upperCode = planCode.toUpperCase();
-  const plan = await prisma.subscriptionPlan.findUnique({
-    where: { code: upperCode },
+  const checkout = await prisma.subscriptionCheckout.findUnique({
+    where: razorpay_subscription_id
+      ? { razorpaySubscriptionId: razorpay_subscription_id }
+      : { razorpayOrderId: razorpay_order_id! },
+    include: { plan: true },
   });
 
-  if (!plan) {
-    throw new Error(`Plan ${planCode} not found in database.`);
+  if (!checkout || checkout.companyId !== companyId) {
+    throw billingError(
+      'This payment does not match a checkout started by your workspace.',
+      403,
+      'CHECKOUT_MISMATCH'
+    );
+  }
+
+  if (checkout.status === 'COMPLETED') {
+    if (checkout.razorpayPaymentId === razorpay_payment_id) {
+      // Client retry of an already-applied payment: report state, change nothing.
+      const current = await prisma.companySubscription.findUnique({ where: { companyId } });
+      return {
+        success: true,
+        status: current?.status ?? (checkout.isTrialAutopay ? 'TRIAL' : 'ACTIVE'),
+        message: 'This payment was already verified and applied.',
+      };
+    }
+    throw billingError('This checkout has already been completed.', 409, 'CHECKOUT_ALREADY_COMPLETED');
   }
 
   const now = new Date();
-  const targetDays = trialDays || TRIAL_PERIOD_DAYS;
-  const trialEndsAtDate = new Date(now.getTime() + targetDays * 86_400_000);
-  const isYearly = plan.billingCycle === 'yearly' || upperCode.endsWith('_YEARLY');
-  const durationDays = isYearly ? 365 : 30;
-  const paidPeriodEnd = new Date(now.getTime() + durationDays * 86_400_000);
+  const plan = checkout.plan;
+  const isTrial = checkout.isTrialAutopay;
 
-  const isTrial = Boolean(isTrialAutopay);
+  if (isTrial && (!checkout.trialEndsAt || checkout.trialEndsAt <= now)) {
+    throw billingError(
+      'This trial checkout has expired. Please start a new checkout.',
+      410,
+      'CHECKOUT_EXPIRED'
+    );
+  }
+
+  const isYearly = plan.billingCycle === 'yearly' || plan.code.toUpperCase().endsWith('_YEARLY');
+  const paidPeriodEnd = new Date(now.getTime() + (isYearly ? 365 : 30) * 86_400_000);
   const targetStatus: SubscriptionStatus = isTrial ? 'TRIAL' : 'ACTIVE';
-  const periodEnd = isTrial ? trialEndsAtDate : paidPeriodEnd;
+  const periodEnd = isTrial ? checkout.trialEndsAt! : paidPeriodEnd;
+  const amountPaid = isTrial ? 0 : checkout.amount;
 
-  // Perform transactional atomic update
   const result = await prisma.$transaction(async (tx) => {
-    // 1. Create or update CompanySubscription
+    // Claim the checkout atomically. A concurrent verify of the same checkout blocks on
+    // this row and then matches zero rows, so it cannot activate a second time.
+    const claimed = await tx.subscriptionCheckout.updateMany({
+      where: { id: checkout.id, status: 'PENDING' },
+      data: { status: 'COMPLETED', razorpayPaymentId: razorpay_payment_id, completedAt: now },
+    });
+    if (claimed.count !== 1) {
+      throw billingError('This checkout has already been completed.', 409, 'CHECKOUT_ALREADY_COMPLETED');
+    }
+
+    const previous = await tx.companySubscription.findUnique({ where: { companyId } });
+
     const sub = await tx.companySubscription.upsert({
       where: { companyId },
       create: {
@@ -572,7 +628,7 @@ export async function verifyAndActivateSubscription(
         status: targetStatus,
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
-        trialEndsAt: isTrial ? trialEndsAtDate : null,
+        trialEndsAt: isTrial ? checkout.trialEndsAt : null,
         cancelAtPeriodEnd: false,
         cancelledAt: null,
         gracePeriodEndsAt: null,
@@ -583,14 +639,15 @@ export async function verifyAndActivateSubscription(
         status: targetStatus,
         currentPeriodStart: now,
         currentPeriodEnd: periodEnd,
-        trialEndsAt: isTrial ? trialEndsAtDate : undefined,
+        trialEndsAt: isTrial ? checkout.trialEndsAt : undefined,
         cancelAtPeriodEnd: false,
         cancelledAt: null,
         gracePeriodEndsAt: null,
       },
     });
 
-    // 2. Prevent duplicate payment record using unique constraint on razorpayPaymentId
+    // The signature binds this payment to the checkout's order/subscription, and the
+    // checkout to this company, so the payment record cannot belong to another tenant.
     await tx.paymentHistory.upsert({
       where: { razorpayPaymentId: razorpay_payment_id },
       create: {
@@ -598,7 +655,7 @@ export async function verifyAndActivateSubscription(
         subscriptionId: sub.id,
         razorpayPaymentId: razorpay_payment_id,
         razorpayOrderId: razorpay_order_id || null,
-        amount: isTrial ? 0 : plan.price,
+        amount: amountPaid,
         currency: 'INR',
         status: 'SUCCESS',
         paymentMethod: isTrial ? 'UPI_AUTOPAY_MANDATE' : null,
@@ -607,40 +664,33 @@ export async function verifyAndActivateSubscription(
       update: {
         status: 'SUCCESS',
         paidAt: now,
-        amount: isTrial ? 0 : plan.price,
+        amount: amountPaid,
       },
     });
 
-    // 3. Update Company plan tier to selected plan
-    const baseTier = upperCode.startsWith('BUSINESS')
-      ? 'BUSINESS'
-      : upperCode.startsWith('GROWTH')
-      ? 'GROWTH'
-      : upperCode.startsWith('ENTERPRISE')
-      ? 'ENTERPRISE'
-      : 'STARTER';
     await tx.company.update({
       where: { id: companyId },
-      data: { plan: baseTier as any },
+      data: { plan: planTierForCode(plan.code) as any },
     });
 
-    // 4. Record audit log
     await tx.subscriptionAuditLog.create({
       data: {
         companyId,
         subscriptionId: sub.id,
         action: isTrial ? 'TRIAL_AUTOPAY_ACTIVATED' : 'PAYMENT_VERIFIED_ACTIVATION',
-        previousStatus: 'PENDING',
+        previousStatus: previous?.status ?? 'PENDING',
         newStatus: targetStatus,
         reason: isTrial
-          ? `Mandate authorization ${razorpay_payment_id} verified. ${plan.name} 14-day trial activated with UPI Autopay.`
+          ? `Mandate authorization ${razorpay_payment_id} verified. ${plan.name} trial continues with UPI Autopay.`
           : `Payment ${razorpay_payment_id} verified. ${plan.name} plan activated.`,
         metadata: {
+          checkoutId: checkout.id,
           paymentId: razorpay_payment_id,
           subscriptionId: razorpay_subscription_id,
-          amount: isTrial ? 0 : plan.price,
+          orderId: razorpay_order_id,
+          amount: amountPaid,
           isTrialAutopay: isTrial,
-          trialEndsAt: isTrial ? trialEndsAtDate.toISOString() : null,
+          trialEndsAt: isTrial ? checkout.trialEndsAt!.toISOString() : null,
         },
       },
     });
@@ -649,7 +699,7 @@ export async function verifyAndActivateSubscription(
   });
 
   const successMessage = isTrial
-    ? `${plan.name} 14-Day Free Trial activated with UPI Autopay! Recurring billing of ₹${plan.price}/month will begin automatically on ${trialEndsAtDate.toLocaleDateString('en-IN')}.`
+    ? `${plan.name} free trial is set up with UPI Autopay. Billing of ₹${plan.price}/${isYearly ? 'year' : 'month'} begins automatically on ${checkout.trialEndsAt!.toLocaleDateString('en-IN')}.`
     : `${plan.name} subscription successfully activated!`;
 
   return {
@@ -670,12 +720,13 @@ export async function processRazorpayWebhook(
 ): Promise<{ status: string; eventType?: string }> {
   const webhookSecret = razorpayService.getWebhookSecret();
 
-  // In production, signature verification is mandatory
-  if (webhookSecret) {
-    const verified = razorpayService.verifyWebhookSignature(rawBody, signature, webhookSecret);
-    if (!verified) {
-      throw new Error('Invalid Razorpay webhook signature');
-    }
+  // Signature verification is mandatory in every environment: an unsigned event could
+  // otherwise activate any company's subscription. Do not gate this on NODE_ENV.
+  if (!webhookSecret) {
+    throw new Error('Razorpay webhook secret is not configured; refusing unsigned webhook.');
+  }
+  if (!razorpayService.verifyWebhookSignature(rawBody, signature, webhookSecret)) {
+    throw new Error('Invalid Razorpay webhook signature');
   }
 
   const payloadString = typeof rawBody === 'string' ? rawBody : rawBody.toString('utf8');
@@ -726,7 +777,33 @@ export async function processRazorpayWebhook(
         where: { razorpaySubscriptionId: subEntity.id },
       });
       companyId = found?.companyId;
+      if (!companyId) {
+        const checkout = await prisma.subscriptionCheckout.findUnique({
+          where: { razorpaySubscriptionId: subEntity.id },
+        });
+        companyId = checkout?.companyId;
+      }
     }
+
+    // The plan recorded in the subscription's notes (written by this server at checkout,
+    // delivered here under Razorpay's signature) is applied when the subscription
+    // authenticates, activates or charges, so a customer who pays and closes the browser
+    // before the client-side verify call still receives the plan they paid for.
+    const notedPlanCode = typeof subEntity?.notes?.planCode === 'string' ? subEntity.notes.planCode.toUpperCase() : null;
+    const notedPlan = notedPlanCode
+      ? await prisma.subscriptionPlan.findUnique({ where: { code: notedPlanCode } })
+      : null;
+    const applyNotedPlan = async (id: string) => {
+      if (!notedPlan) return;
+      await prisma.companySubscription.updateMany({
+        where: { companyId: id },
+        data: { planId: notedPlan.id, ...(subEntity?.id && { razorpaySubscriptionId: subEntity.id }) },
+      });
+      await prisma.company.update({
+        where: { id },
+        data: { plan: planTierForCode(notedPlan.code) as any },
+      });
+    };
 
     if (companyId) {
       const now = new Date();
@@ -748,6 +825,7 @@ export async function processRazorpayWebhook(
               cancelledAt: null,
             },
           });
+          await applyNotedPlan(companyId);
           await prisma.subscriptionAuditLog.create({
             data: {
               companyId,
@@ -770,6 +848,7 @@ export async function processRazorpayWebhook(
               cancelledAt: null,
             },
           });
+          await applyNotedPlan(companyId);
           await prisma.subscriptionAuditLog.create({
             data: {
               companyId,
@@ -804,6 +883,7 @@ export async function processRazorpayWebhook(
                 gracePeriodEndsAt: null,
               },
             });
+            await applyNotedPlan(companyId);
 
             // Idempotent payment recording
             if (paymentId) {
@@ -1021,16 +1101,9 @@ export async function superAdminOverrideSubscription(
   });
 
   // Keep Company plan in sync
-  const baseTier = plan.code.startsWith('BUSINESS')
-    ? 'BUSINESS'
-    : plan.code.startsWith('GROWTH')
-    ? 'GROWTH'
-    : plan.code.startsWith('ENTERPRISE')
-    ? 'ENTERPRISE'
-    : 'STARTER';
   await prisma.company.update({
     where: { id: companyId },
-    data: { plan: baseTier as any },
+    data: { plan: planTierForCode(plan.code) as any },
   });
 
   // Record audit log

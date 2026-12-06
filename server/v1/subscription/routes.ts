@@ -114,8 +114,8 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
             'GROWTH_YEARLY',
             'BUSINESS_YEARLY',
           ]),
+          // The trial window is decided server-side; any client-sent trialDays is ignored.
           withTrial: z.boolean().optional(),
-          trialDays: z.number().int().positive().optional(),
         });
         const parsed = schema.safeParse(req.body);
         if (!parsed.success) {
@@ -124,11 +124,15 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
 
         const checkoutData = await initializeSubscriptionCheckout(prisma, companyId, parsed.data.planCode, {
           withTrial: parsed.data.withTrial,
-          trialDays: parsed.data.trialDays,
         });
         return ok(res, checkoutData);
       } catch (err: any) {
-        return fail(res, 400, 'CHECKOUT_FAILED', err?.message || 'Failed to initialize subscription checkout.');
+        return fail(
+          res,
+          err?.status && err.status < 600 ? err.status : 400,
+          err?.code || 'CHECKOUT_FAILED',
+          err?.message || 'Failed to initialize subscription checkout.'
+        );
       }
     }
   );
@@ -154,16 +158,8 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
           razorpay_subscription_id: z.string().optional(),
           razorpay_order_id: z.string().optional(),
           razorpay_signature: z.string().min(1),
-          planCode: z.enum([
-            'STARTER',
-            'GROWTH',
-            'BUSINESS',
-            'STARTER_YEARLY',
-            'GROWTH_YEARLY',
-            'BUSINESS_YEARLY',
-          ]),
-          isTrialAutopay: z.boolean().optional(),
-          trialDays: z.number().int().positive().optional(),
+          // Plan, amount and trial come from the server-side checkout record. Any
+          // planCode / isTrialAutopay / trialDays sent by older clients is ignored.
         });
         const parsed = schema.safeParse(req.body);
         if (!parsed.success) {
@@ -173,7 +169,12 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
         const result = await verifyAndActivateSubscription(prisma, companyId, parsed.data);
         return ok(res, result);
       } catch (err: any) {
-        return fail(res, 400, 'VERIFICATION_FAILED', err?.message || 'Payment verification failed.');
+        return fail(
+          res,
+          err?.status && err.status < 600 ? err.status : 400,
+          err?.code || 'VERIFICATION_FAILED',
+          err?.message || 'Payment verification failed.'
+        );
       }
     }
   );
@@ -194,6 +195,29 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
       if (!sub) return fail(res, 404, 'NOT_FOUND', 'No active subscription found.');
 
       const reason = req.body.reason || 'User cancelled via billing dashboard.';
+
+      // Stop future charges at Razorpay before recording the cancellation. If Razorpay
+      // cannot be reached nothing is recorded, so the admin is never told a cancellation
+      // succeeded while the autopay mandate keeps charging.
+      if (sub.razorpaySubscriptionId) {
+        const rzp = razorpayService.getClient();
+        if (!rzp) {
+          return fail(res, 503, 'BILLING_NOT_CONFIGURED', 'Billing is temporarily unavailable, so your subscription was not cancelled. Please try again or contact support.');
+        }
+        try {
+          const remote: any = await rzp.subscriptions.fetch(sub.razorpaySubscriptionId);
+          const remoteStatus = String(remote?.status || '');
+          if (!['cancelled', 'completed', 'expired'].includes(remoteStatus)) {
+            // An active subscription stops at the end of the paid cycle (no refund for the
+            // current period). One that has not started billing (trial mandate) or is
+            // halted/pending after failed payments is cancelled now so no charge follows.
+            await rzp.subscriptions.cancel(sub.razorpaySubscriptionId, remoteStatus === 'active');
+          }
+        } catch (err: any) {
+          console.error('[RAZORPAY_CANCEL_ERROR]', err?.error?.description || err?.message || err);
+          return fail(res, 502, 'RAZORPAY_CANCEL_FAILED', 'Could not cancel autopay with Razorpay, so your subscription was not cancelled. Please try again or contact support.');
+        }
+      }
       await prisma.companySubscription.update({
         where: { id: sub.id },
         data: {
@@ -238,6 +262,13 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
 
       const sub = await prisma.companySubscription.findUnique({ where: { companyId } });
       if (!sub) return fail(res, 404, 'NOT_FOUND', 'No active subscription found.');
+
+      // Cancelling also cancels the Razorpay autopay mandate, which Razorpay cannot
+      // reinstate. Un-flagging the cancellation here would show a renewing plan that will
+      // never be charged, so the admin must subscribe again instead.
+      if (sub.cancelAtPeriodEnd && sub.razorpaySubscriptionId) {
+        return fail(res, 409, 'MANDATE_CANCELLED', 'Autopay for this subscription was cancelled with Razorpay and cannot be resumed. Choose a plan on this page to subscribe again; your current access continues until the end of the paid period.');
+      }
 
       await prisma.companySubscription.update({
         where: { id: sub.id },

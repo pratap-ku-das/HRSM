@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import express from 'express';
 import request from 'supertest';
-import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { razorpayService, OFFICIAL_PLANS } from './razorpayClient.js';
 import {
   ensureDefaultPlans,
@@ -10,14 +10,144 @@ import {
   verifyAndActivateSubscription,
   processRazorpayWebhook,
   superAdminOverrideSubscription,
+  TRIAL_PERIOD_DAYS,
 } from './subscriptionManager.js';
 import { createSubscriptionRouter } from './routes.js';
 import { createRazorpayWebhookRouter } from './webhookRoute.js';
 import { createSubscriptionEnforcementMiddleware } from './subscriptionMiddleware.js';
 
+const WEBHOOK_SECRET = 'whsec_test_suite_secret';
+const hmac = (payload: string, secret: string) => crypto.createHmac('sha256', secret).update(payload).digest('hex');
+
+/** Configures the webhook secret and returns a raw event body with its valid signature. */
+const signedWebhook = (event: unknown) => {
+  vi.spyOn(razorpayService, 'getWebhookSecret').mockReturnValue(WEBHOOK_SECRET);
+  const raw = JSON.stringify(event);
+  return [raw, hmac(raw, WEBHOOK_SECRET)] as const;
+};
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const KEY_SECRET = 'rzp_key_secret_test';
+const orderSig = (orderId: string, paymentId: string) => hmac(`${orderId}|${paymentId}`, KEY_SECRET);
+const subSig = (paymentId: string, subscriptionId: string) => hmac(`${paymentId}|${subscriptionId}`, KEY_SECRET);
+/** Uses the real signature verification with a known key secret. */
+const withKeySecret = () => vi.spyOn(razorpayService as any, 'keySecret', 'get').mockReturnValue(KEY_SECRET);
+
+const futureDate = (days: number) => new Date(Date.now() + days * 86_400_000);
+
+const plan = (code: string, price: number, billingCycle = 'monthly') => ({
+  id: `plan_${code.toLowerCase()}_id`,
+  code,
+  name: code,
+  price,
+  billingCycle,
+  razorpayPlanId: null,
+  isActive: true,
+});
+
+const PLANS = {
+  STARTER: plan('STARTER', 299),
+  BUSINESS: plan('BUSINESS', 1199),
+  STARTER_YEARLY: plan('STARTER_YEARLY', 3199, 'yearly'),
+  GROWTH_YEARLY: plan('GROWTH_YEARLY', 7999, 'yearly'),
+  BUSINESS_YEARLY: plan('BUSINESS_YEARLY', 11999, 'yearly'),
+};
+
+/** Mocks a configured Razorpay client. `recurring` controls whether a plan id exists. */
+function mockRazorpay(opts: { recurring: boolean; subscriptionId?: string; orderId?: string }) {
+  const subscriptionsCreate = vi.fn().mockResolvedValue({ id: opts.subscriptionId ?? 'sub_rzp_1', status: 'created' });
+  const ordersCreate = vi.fn().mockResolvedValue({ id: opts.orderId ?? 'order_rzp_1' });
+  vi.spyOn(razorpayService, 'getClient').mockReturnValue({
+    subscriptions: { create: subscriptionsCreate },
+    orders: { create: ordersCreate },
+  } as any);
+  vi.spyOn(razorpayService, 'getKeyId').mockReturnValue('rzp_test_key');
+  vi.spyOn(razorpayService, 'getPlanIdForCode').mockReturnValue(opts.recurring ? 'plan_rzp_configured' : undefined);
+  return { subscriptionsCreate, ordersCreate };
+}
+
+function checkoutPrisma(planRecord: unknown, currentSub: Record<string, unknown> | null) {
+  const checkoutCreate = vi.fn().mockResolvedValue({});
+  const subUpsert = vi.fn();
+  const subUpdate = vi.fn();
+  const prisma = {
+    subscriptionPlan: { upsert: vi.fn().mockResolvedValue({}), findUnique: vi.fn().mockResolvedValue(planRecord) },
+    company: {
+      findUnique: vi.fn().mockResolvedValue({ id: 'comp_1', slug: 'comp-1', name: 'Acme', email: 'acme@test.com' }),
+    },
+    companySubscription: { findUnique: vi.fn().mockResolvedValue(currentSub), upsert: subUpsert, update: subUpdate },
+    subscriptionCheckout: { create: checkoutCreate },
+  };
+  return { prisma, checkoutCreate, subUpsert, subUpdate };
+}
+
+function pendingCheckout(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'chk_1',
+    companyId: 'comp_1',
+    planId: PLANS.STARTER.id,
+    plan: PLANS.STARTER,
+    razorpaySubscriptionId: null,
+    razorpayOrderId: 'order_1',
+    isTrialAutopay: false,
+    trialEndsAt: null,
+    amount: 299,
+    status: 'PENDING',
+    razorpayPaymentId: null,
+    createdAt: new Date(),
+    completedAt: null,
+    ...overrides,
+  };
+}
+
+function verifyPrisma(checkout: unknown, currentSub: Record<string, unknown> | null = null) {
+  const claim = vi.fn().mockResolvedValue({ count: 1 });
+  const subUpsert = vi.fn().mockImplementation((args: any) => Promise.resolve({ id: 'sub_db_1', status: args.update.status }));
+  const paymentUpsert = vi.fn().mockResolvedValue({});
+  const companyUpdate = vi.fn().mockResolvedValue({});
+  const auditCreate = vi.fn().mockResolvedValue({});
+  const tx = {
+    subscriptionCheckout: { updateMany: claim },
+    companySubscription: { findUnique: vi.fn().mockResolvedValue(currentSub), upsert: subUpsert },
+    paymentHistory: { upsert: paymentUpsert },
+    company: { update: companyUpdate },
+    subscriptionAuditLog: { create: auditCreate },
+  };
+  const transaction = vi.fn().mockImplementation(async (callback: (t: typeof tx) => unknown) => callback(tx));
+  const prisma = {
+    subscriptionCheckout: { findUnique: vi.fn().mockResolvedValue(checkout) },
+    companySubscription: { findUnique: vi.fn().mockResolvedValue(currentSub) },
+    paymentHistory: { create: vi.fn().mockResolvedValue({}) },
+    $transaction: transaction,
+  };
+  return { prisma, claim, subUpsert, paymentUpsert, companyUpdate, auditCreate, transaction };
+}
+
+/** Subscription router with a company-admin session for comp_1. */
+function routerApp(prisma: unknown) {
+  const auth = (req: any, _res: unknown, next: () => void) => {
+    req.auth = { id: 'user_admin_1', companyId: 'comp_1', role: 'COMPANY_ADMIN', permissions: [] };
+    next();
+  };
+  const app = express();
+  app.use(express.json());
+  app.use('/api/v1', createSubscriptionRouter(prisma as any, auth as any));
+  return app;
+}
+
 describe('OrbitHR Razorpay Subscription Suite', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  // Spies on razorpayService (secrets, client, signature checks) must not leak between
+  // tests: a leaked "signature valid" stub would mask a real verification failure.
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   describe('1. Subscription Plans & Pricing Integrity', () => {
@@ -142,7 +272,6 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
         verifyAndActivateSubscription(mockPrisma, 'comp-1', {
           razorpay_payment_id: '',
           razorpay_signature: '',
-          planCode: 'GROWTH',
         })
       ).rejects.toThrow('Payment ID and cryptographic signature are required');
     });
@@ -156,8 +285,8 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
         },
       };
 
-      const raw = JSON.stringify({ id: 'evt_dup_1', event: 'subscription.charged' });
-      const res = await processRazorpayWebhook(mockPrisma as any, raw, '');
+      const [raw, sig] = signedWebhook({ id: 'evt_dup_1', event: 'subscription.charged' });
+      const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
       expect(res.status).toBe('ALREADY_PROCESSED');
     });
 
@@ -197,11 +326,8 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
         },
       };
 
-      const res = await processRazorpayWebhook(
-        mockPrisma as any,
-        JSON.stringify(eventPayload),
-        ''
-      );
+      const [raw, sig] = signedWebhook(eventPayload);
+      const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
       expect(res.status).toBe('PROCESSED');
       expect(updateManyMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -263,11 +389,8 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
         },
       };
 
-      const res = await processRazorpayWebhook(
-        mockPrisma as any,
-        JSON.stringify(eventPayload),
-        ''
-      );
+      const [raw, sig] = signedWebhook(eventPayload);
+      const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
       expect(res.status).toBe('PROCESSED');
       expect(upsertPaymentMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -317,7 +440,8 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
         },
       };
 
-      const res = await processRazorpayWebhook(mockPrisma as any, JSON.stringify(eventPayload), '');
+      const [raw, sig] = signedWebhook(eventPayload);
+      const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
       expect(res.status).toBe('PROCESSED');
       expect(upsertPaymentMock).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -654,116 +778,89 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
       );
     });
 
-    it('creates Razorpay checkout with future start_at for 14-day trial UPI Autopay', async () => {
-      const createSubMock = vi.fn().mockResolvedValue({
-        id: 'sub_rzp_autopay_1',
-        status: 'created',
+    it('creates the autopay subscription starting at the existing trial end, without touching the live subscription', async () => {
+      const trialEndsAt = futureDate(9);
+      const { subscriptionsCreate } = mockRazorpay({ recurring: true, subscriptionId: 'sub_rzp_autopay_1' });
+      const { prisma, checkoutCreate, subUpsert, subUpdate } = checkoutPrisma(PLANS.STARTER, {
+        status: 'TRIAL',
+        trialEndsAt,
       });
 
-      const mockRzp = {
-        subscriptions: {
-          create: createSubMock,
-        },
-      };
-
-      vi.spyOn(razorpayService, 'getClient').mockReturnValue(mockRzp as any);
-      vi.spyOn(razorpayService, 'getKeyId').mockReturnValue('rzp_live_test_key');
-
-      const mockPrisma = {
-        subscriptionPlan: {
-          upsert: vi.fn().mockResolvedValue({}),
-          findUnique: vi.fn().mockResolvedValue({
-            id: 'plan_starter_id',
-            code: 'STARTER',
-            name: 'Starter',
-            price: 299,
-            razorpayPlanId: 'plan_TuuMdHpeaiEYC5',
-            isActive: true,
-          }),
-        },
-        company: {
-          findUnique: vi.fn().mockResolvedValue({ id: 'comp_1', slug: 'comp-1', name: 'Acme', email: 'acme@test.com' }),
-        },
-        companySubscription: {
-          upsert: vi.fn().mockResolvedValue({}),
-        },
-      };
-
-      const checkout = await initializeSubscriptionCheckout(mockPrisma as any, 'comp_1', 'STARTER', {
-        withTrial: true,
-        trialDays: 14,
-      });
+      const checkout = await initializeSubscriptionCheckout(prisma as any, 'comp_1', 'STARTER', { withTrial: true });
 
       expect(checkout.isTrialAutopay).toBe(true);
       expect(checkout.subscriptionId).toBe('sub_rzp_autopay_1');
-      expect(createSubMock).toHaveBeenCalledWith(
+      expect(checkout.trialEndsAt).toBe(trialEndsAt.toISOString());
+      expect(checkout.trialDays).toBe(9);
+      expect(subscriptionsCreate).toHaveBeenCalledWith(
         expect.objectContaining({
-          plan_id: 'plan_TuuMdHpeaiEYC5',
-          start_at: expect.any(Number),
+          start_at: Math.floor(trialEndsAt.getTime() / 1000),
           notes: expect.objectContaining({
+            companyId: 'comp_1',
+            planCode: 'STARTER',
             isTrialAutopay: 'true',
-            trialDays: '14',
+            trialEndsAt: trialEndsAt.toISOString(),
           }),
         })
       );
+      expect(checkoutCreate).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          companyId: 'comp_1',
+          planId: PLANS.STARTER.id,
+          razorpaySubscriptionId: 'sub_rzp_autopay_1',
+          razorpayOrderId: null,
+          isTrialAutopay: true,
+          trialEndsAt,
+          amount: 299,
+        }),
+      });
+      expect(subUpsert).not.toHaveBeenCalled();
+      expect(subUpdate).not.toHaveBeenCalled();
     });
 
-    it('verifies signature and activates 14-day trial with UPI Autopay mandate', async () => {
-      vi.spyOn(razorpayService, 'verifySubscriptionPaymentSignature').mockReturnValue(true);
+    it('verifies the mandate signature and keeps the trial until the recorded trial end', async () => {
+      withKeySecret();
+      const trialEndsAt = futureDate(9);
+      const checkout = pendingCheckout({
+        razorpaySubscriptionId: 'sub_rzp_autopay_1',
+        razorpayOrderId: null,
+        isTrialAutopay: true,
+        trialEndsAt,
+      });
+      const m = verifyPrisma(checkout, { status: 'TRIAL' });
 
-      const updateSubMock = vi.fn().mockResolvedValue({ id: 'sub_db_1', status: 'TRIAL' });
-      const upsertPaymentMock = vi.fn().mockResolvedValue({});
-      const updateCompanyMock = vi.fn().mockResolvedValue({});
-      const createAuditMock = vi.fn().mockResolvedValue({});
-
-      const mockPrisma = {
-        subscriptionPlan: {
-          findUnique: vi.fn().mockResolvedValue({
-            id: 'plan_starter_id',
-            code: 'STARTER',
-            name: 'Starter',
-            price: 299,
-          }),
-        },
-        $transaction: vi.fn().mockImplementation(async (callback) => {
-          return callback({
-            companySubscription: { upsert: updateSubMock },
-            paymentHistory: { upsert: upsertPaymentMock },
-            company: { update: updateCompanyMock },
-            subscriptionAuditLog: { create: createAuditMock },
-          });
-        }),
-      };
-
-      const res = await verifyAndActivateSubscription(mockPrisma as any, 'comp_1', {
+      const res = await verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
         razorpay_payment_id: 'pay_auth_mandate_1',
         razorpay_subscription_id: 'sub_rzp_autopay_1',
-        razorpay_signature: 'sig_valid_1',
-        planCode: 'STARTER',
-        isTrialAutopay: true,
-        trialDays: 14,
+        razorpay_signature: subSig('pay_auth_mandate_1', 'sub_rzp_autopay_1'),
       });
 
       expect(res.success).toBe(true);
       expect(res.status).toBe('TRIAL');
-      expect(updateCompanyMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'comp_1' },
-          data: { plan: 'STARTER' },
-        })
+      expect(m.claim).toHaveBeenCalledWith({
+        where: { id: 'chk_1', status: 'PENDING' },
+        data: expect.objectContaining({ status: 'COMPLETED', razorpayPaymentId: 'pay_auth_mandate_1' }),
+      });
+      const upsertArgs = m.subUpsert.mock.calls[0][0];
+      expect(upsertArgs.update).toMatchObject({
+        status: 'TRIAL',
+        planId: PLANS.STARTER.id,
+        trialEndsAt,
+        currentPeriodEnd: trialEndsAt,
+        razorpaySubscriptionId: 'sub_rzp_autopay_1',
+      });
+      expect(m.paymentUpsert).toHaveBeenCalledWith(
+        expect.objectContaining({ create: expect.objectContaining({ amount: 0, status: 'SUCCESS' }) })
       );
-      expect(createAuditMock).toHaveBeenCalledWith(
+      expect(m.companyUpdate).toHaveBeenCalledWith({ where: { id: 'comp_1' }, data: { plan: 'STARTER' } });
+      expect(m.auditCreate).toHaveBeenCalledWith(
         expect.objectContaining({
-          data: expect.objectContaining({
-            action: 'TRIAL_AUTOPAY_ACTIVATED',
-            newStatus: 'TRIAL',
-          }),
+          data: expect.objectContaining({ action: 'TRIAL_AUTOPAY_ACTIVATED', newStatus: 'TRIAL', previousStatus: 'TRIAL' }),
         })
       );
     });
 
     it('processes subscription.authenticated webhook when customer completes UPI Autopay mandate', async () => {
-      vi.spyOn(razorpayService, 'getWebhookSecret').mockReturnValue('');
       const updateSubMock = vi.fn().mockResolvedValue({});
       const createAuditMock = vi.fn().mockResolvedValue({});
 
@@ -781,7 +878,7 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
         },
       };
 
-      const payload = {
+      const [raw, sig] = signedWebhook({
         id: 'evt_auth_1',
         event: 'subscription.authenticated',
         payload: {
@@ -793,21 +890,15 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
             },
           },
         },
-      };
+      });
 
-      const res = await processRazorpayWebhook(
-        mockPrisma as any,
-        JSON.stringify(payload),
-        ''
-      );
+      const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
 
       expect(res.status).toBe('PROCESSED');
       expect(updateSubMock).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { companyId: 'comp_auth_1' },
-          data: expect.objectContaining({
-            status: 'TRIAL',
-          }),
+          data: expect.objectContaining({ status: 'TRIAL' }),
         })
       );
       expect(createAuditMock).toHaveBeenCalledWith(
@@ -823,131 +914,453 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
 
   describe('9. Yearly Subscription Plans & 365-Day Activation', () => {
     it('verifies payment and activates STARTER_YEARLY with 365-day expiry and ₹3,199 price', async () => {
-      vi.spyOn(razorpayService, 'verifyOrderPaymentSignature').mockReturnValue(true);
+      withKeySecret();
+      const m = verifyPrisma(
+        pendingCheckout({ razorpayOrderId: 'order_yearly_456', plan: PLANS.STARTER_YEARLY, planId: PLANS.STARTER_YEARLY.id, amount: 3199 })
+      );
 
-      const upsertSubMock = vi.fn().mockImplementation((args) => Promise.resolve({
-        id: 'sub_yearly_1',
-        ...args.create,
-      }));
-      const upsertPaymentMock = vi.fn().mockResolvedValue({});
-      const updateCompanyMock = vi.fn().mockResolvedValue({});
-      const createAuditMock = vi.fn().mockResolvedValue({});
-
-      const mockPrisma = {
-        subscriptionPlan: {
-          findUnique: vi.fn().mockResolvedValue({
-            id: 'plan_starter_yr_id',
-            code: 'STARTER_YEARLY',
-            name: 'Starter Annual (20% OFF)',
-            price: 3199,
-            billingCycle: 'yearly',
-          }),
-        },
-        $transaction: vi.fn().mockImplementation(async (callback) => {
-          return callback({
-            companySubscription: { upsert: upsertSubMock },
-            paymentHistory: { upsert: upsertPaymentMock },
-            company: { update: updateCompanyMock },
-            subscriptionAuditLog: { create: createAuditMock },
-          });
-        }),
-      };
-
-      const res = await verifyAndActivateSubscription(mockPrisma as any, 'comp_yr_1', {
+      const res = await verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
         razorpay_payment_id: 'pay_yearly_123',
         razorpay_order_id: 'order_yearly_456',
-        razorpay_signature: 'sig_valid_order_yr',
-        planCode: 'STARTER_YEARLY',
+        razorpay_signature: orderSig('order_yearly_456', 'pay_yearly_123'),
       });
 
       expect(res.success).toBe(true);
       expect(res.status).toBe('ACTIVE');
 
-      // Verify 365 days expiry (between 364 and 366 days from now)
-      expect(upsertSubMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { companyId: 'comp_yr_1' },
-          create: expect.objectContaining({
-            status: 'ACTIVE',
-            planId: 'plan_starter_yr_id',
-            currentPeriodEnd: expect.any(Date),
-          }),
-        })
-      );
-
-      const callArgs = upsertSubMock.mock.calls[0][0];
-      const periodEnd = callArgs.create.currentPeriodEnd as Date;
-      const daysDiff = (periodEnd.getTime() - Date.now()) / (1000 * 60 * 60 * 24);
+      const upsertArgs = m.subUpsert.mock.calls[0][0];
+      expect(upsertArgs.create).toMatchObject({ status: 'ACTIVE', planId: PLANS.STARTER_YEARLY.id });
+      const daysDiff = ((upsertArgs.create.currentPeriodEnd as Date).getTime() - Date.now()) / 86_400_000;
       expect(daysDiff).toBeGreaterThanOrEqual(364);
       expect(daysDiff).toBeLessThanOrEqual(366);
 
-      // Verify payment amount recorded is 3199
-      expect(upsertPaymentMock).toHaveBeenCalledWith(
+      expect(m.paymentUpsert).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { razorpayPaymentId: 'pay_yearly_123' },
-          create: expect.objectContaining({
-            amount: 3199,
-            status: 'SUCCESS',
-          }),
+          create: expect.objectContaining({ amount: 3199, status: 'SUCCESS' }),
         })
       );
-
-      // Verify Company.plan mapped to base tier 'STARTER'
-      expect(updateCompanyMock).toHaveBeenCalledWith(
-        expect.objectContaining({
-          where: { id: 'comp_yr_1' },
-          data: { plan: 'STARTER' },
-        })
-      );
+      expect(m.companyUpdate).toHaveBeenCalledWith({ where: { id: 'comp_1' }, data: { plan: 'STARTER' } });
     });
 
     it('maps GROWTH_YEARLY and BUSINESS_YEARLY to their correct base PlanTiers upon activation', async () => {
-      vi.spyOn(razorpayService, 'verifyOrderPaymentSignature').mockReturnValue(true);
+      withKeySecret();
+      for (const [plan, tier] of [
+        [PLANS.GROWTH_YEARLY, 'GROWTH'],
+        [PLANS.BUSINESS_YEARLY, 'BUSINESS'],
+      ] as const) {
+        const orderId = `order_${plan.code}`;
+        const paymentId = `pay_${plan.code}`;
+        const m = verifyPrisma(pendingCheckout({ razorpayOrderId: orderId, plan, planId: plan.id, amount: plan.price }));
+        await verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+          razorpay_payment_id: paymentId,
+          razorpay_order_id: orderId,
+          razorpay_signature: orderSig(orderId, paymentId),
+        });
+        expect(m.companyUpdate).toHaveBeenCalledWith({ where: { id: 'comp_1' }, data: { plan: tier } });
+      }
+    });
+  });
 
-      const updateCompanyMock = vi.fn().mockResolvedValue({});
-      const mockPrisma = {
-        subscriptionPlan: {
-          findUnique: vi.fn().mockImplementation((args) => {
-            if (args.where.code === 'GROWTH_YEARLY') {
-              return Promise.resolve({ id: 'p_gw_yr', code: 'GROWTH_YEARLY', name: 'Growth Annual', price: 7999, billingCycle: 'yearly' });
-            }
-            return Promise.resolve({ id: 'p_bz_yr', code: 'BUSINESS_YEARLY', name: 'Business Annual', price: 11999, billingCycle: 'yearly' });
+  describe('10. Billing integrity: payment bypass regressions', () => {
+    describe('checkout', () => {
+      it('does not change the live plan when a checkout is started and abandoned', async () => {
+        mockRazorpay({ recurring: false, orderId: 'order_business_1' });
+        const { prisma, checkoutCreate, subUpsert, subUpdate } = checkoutPrisma(PLANS.BUSINESS, {
+          status: 'ACTIVE',
+          planId: PLANS.STARTER.id,
+        });
+
+        const checkout = await initializeSubscriptionCheckout(prisma as any, 'comp_1', 'BUSINESS');
+
+        expect(checkout.orderId).toBe('order_business_1');
+        expect(subUpsert).not.toHaveBeenCalled();
+        expect(subUpdate).not.toHaveBeenCalled();
+        expect(checkoutCreate).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            planId: PLANS.BUSINESS.id,
+            razorpayOrderId: 'order_business_1',
+            isTrialAutopay: false,
+            trialEndsAt: null,
+            amount: 1199,
           }),
-        },
-        $transaction: vi.fn().mockImplementation(async (callback) => {
-          return callback({
-            companySubscription: { upsert: vi.fn().mockResolvedValue({}) },
-            paymentHistory: { upsert: vi.fn().mockResolvedValue({}) },
-            company: { update: updateCompanyMock },
-            subscriptionAuditLog: { create: vi.fn().mockResolvedValue({}) },
+        });
+      });
+
+      it('ignores a client-supplied trialDays and keeps the existing trial end', async () => {
+        const trialEndsAt = futureDate(3);
+        const { subscriptionsCreate } = mockRazorpay({ recurring: true });
+        const { prisma, checkoutCreate } = checkoutPrisma(PLANS.STARTER, { status: 'TRIAL', trialEndsAt });
+        const app = routerApp(prisma);
+
+        const res = await request(app)
+          .post('/api/v1/subscription/checkout')
+          .send({ planCode: 'STARTER', withTrial: true, trialDays: 36500 });
+
+        expect(res.status).toBe(200);
+        expect(subscriptionsCreate).toHaveBeenCalledWith(
+          expect.objectContaining({ start_at: Math.floor(trialEndsAt.getTime() / 1000) })
+        );
+        expect(checkoutCreate.mock.calls[0][0].data.trialEndsAt).toEqual(trialEndsAt);
+        expect(res.body.data.trialEndsAt).toBe(trialEndsAt.toISOString());
+      });
+
+      it.each([
+        ['an expired trial', { status: 'EXPIRED', trialEndsAt: futureDate(-1) }],
+        ['a trial past its end date', { status: 'TRIAL', trialEndsAt: futureDate(-1) }],
+        ['a paying company', { status: 'ACTIVE', trialEndsAt: null }],
+      ])('refuses a trial checkout for %s', async (_label, current) => {
+        const { subscriptionsCreate } = mockRazorpay({ recurring: true });
+        const { prisma, checkoutCreate } = checkoutPrisma(PLANS.STARTER, current);
+
+        await expect(
+          initializeSubscriptionCheckout(prisma as any, 'comp_1', 'STARTER', { withTrial: true })
+        ).rejects.toMatchObject({ status: 409, code: 'TRIAL_NOT_AVAILABLE' });
+        expect(subscriptionsCreate).not.toHaveBeenCalled();
+        expect(checkoutCreate).not.toHaveBeenCalled();
+      });
+
+      it('gives a company with no subscription exactly TRIAL_PERIOD_DAYS', async () => {
+        mockRazorpay({ recurring: true });
+        const { prisma, checkoutCreate } = checkoutPrisma(PLANS.STARTER, null);
+
+        await initializeSubscriptionCheckout(prisma as any, 'comp_1', 'STARTER', { withTrial: true });
+
+        const trialEndsAt = checkoutCreate.mock.calls[0][0].data.trialEndsAt as Date;
+        const days = (trialEndsAt.getTime() - Date.now()) / 86_400_000;
+        expect(days).toBeGreaterThan(TRIAL_PERIOD_DAYS - 0.01);
+        expect(days).toBeLessThanOrEqual(TRIAL_PERIOD_DAYS);
+      });
+
+      it('fails closed when Razorpay is not configured', async () => {
+        vi.spyOn(razorpayService, 'getClient').mockReturnValue(null);
+        vi.spyOn(razorpayService, 'getKeyId').mockReturnValue('');
+        const { prisma, checkoutCreate } = checkoutPrisma(PLANS.STARTER, null);
+
+        await expect(
+          initializeSubscriptionCheckout(prisma as any, 'comp_1', 'STARTER')
+        ).rejects.toMatchObject({ status: 503, code: 'BILLING_NOT_CONFIGURED' });
+        expect(checkoutCreate).not.toHaveBeenCalled();
+      });
+
+      it('fails instead of returning an unusable checkout when Razorpay creates nothing', async () => {
+        const { subscriptionsCreate, ordersCreate } = mockRazorpay({ recurring: true });
+        subscriptionsCreate.mockRejectedValue(new Error('plan not found'));
+        ordersCreate.mockRejectedValue(new Error('gateway down'));
+        const { prisma, checkoutCreate } = checkoutPrisma(PLANS.STARTER, { status: 'ACTIVE' });
+
+        await expect(
+          initializeSubscriptionCheckout(prisma as any, 'comp_1', 'STARTER')
+        ).rejects.toMatchObject({ code: 'CHECKOUT_UNAVAILABLE' });
+        expect(checkoutCreate).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('verify', () => {
+      it('rejects the old hard-coded test signature even with no Razorpay secret configured', async () => {
+        vi.spyOn(razorpayService as any, 'keySecret', 'get').mockReturnValue('');
+        const m = verifyPrisma(pendingCheckout({ razorpayOrderId: 'order_1' }));
+
+        await expect(
+          verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+            razorpay_payment_id: 'pay_1',
+            razorpay_order_id: 'order_1',
+            razorpay_signature: 'test_mock_valid_signature',
+          })
+        ).rejects.toMatchObject({ code: 'VERIFICATION_FAILED' });
+        expect(m.transaction).not.toHaveBeenCalled();
+      });
+
+      it('activates the plan recorded at checkout, ignoring a plan named by the client', async () => {
+        withKeySecret();
+        const m = verifyPrisma(pendingCheckout({ razorpayOrderId: 'order_starter_1' }));
+        const app = routerApp(m.prisma);
+
+        const res = await request(app)
+          .post('/api/v1/subscription/verify')
+          .send({
+            razorpay_payment_id: 'pay_starter_1',
+            razorpay_order_id: 'order_starter_1',
+            razorpay_signature: orderSig('order_starter_1', 'pay_starter_1'),
+            planCode: 'BUSINESS',
+            isTrialAutopay: true,
+            trialDays: 36500,
           });
-        }),
-      };
 
-      // Test GROWTH_YEARLY
-      await verifyAndActivateSubscription(mockPrisma as any, 'comp_gw_1', {
-        razorpay_payment_id: 'pay_gw_1',
-        razorpay_order_id: 'order_gw_1',
-        razorpay_signature: 'sig_gw_1',
-        planCode: 'GROWTH_YEARLY',
-      });
-      expect(updateCompanyMock).toHaveBeenCalledWith({
-        where: { id: 'comp_gw_1' },
-        data: { plan: 'GROWTH' },
+        expect(res.status).toBe(200);
+        expect(res.body.data.status).toBe('ACTIVE');
+        expect(m.subUpsert.mock.calls[0][0].update).toMatchObject({ planId: PLANS.STARTER.id, status: 'ACTIVE' });
+        expect(m.companyUpdate).toHaveBeenCalledWith({ where: { id: 'comp_1' }, data: { plan: 'STARTER' } });
+        expect(m.paymentUpsert.mock.calls[0][0].create.amount).toBe(299);
       });
 
-      // Test BUSINESS_YEARLY
-      await verifyAndActivateSubscription(mockPrisma as any, 'comp_bz_1', {
-        razorpay_payment_id: 'pay_bz_1',
-        razorpay_order_id: 'order_bz_1',
-        razorpay_signature: 'sig_bz_1',
-        planCode: 'BUSINESS_YEARLY',
+      it('returns 403 for a valid payment on a checkout issued to another company', async () => {
+        withKeySecret();
+        const m = verifyPrisma(pendingCheckout({ companyId: 'comp_other', razorpayOrderId: 'order_other' }));
+        const app = routerApp(m.prisma);
+
+        const res = await request(app)
+          .post('/api/v1/subscription/verify')
+          .send({
+            razorpay_payment_id: 'pay_other',
+            razorpay_order_id: 'order_other',
+            razorpay_signature: orderSig('order_other', 'pay_other'),
+          });
+
+        expect(res.status).toBe(403);
+        expect(res.body.error.code).toBe('CHECKOUT_MISMATCH');
+        expect(m.transaction).not.toHaveBeenCalled();
       });
-      expect(updateCompanyMock).toHaveBeenCalledWith({
-        where: { id: 'comp_bz_1' },
-        data: { plan: 'BUSINESS' },
+
+      it('rejects a validly signed payment for an order this server never issued', async () => {
+        withKeySecret();
+        const m = verifyPrisma(null);
+
+        await expect(
+          verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+            razorpay_payment_id: 'pay_x',
+            razorpay_order_id: 'order_foreign',
+            razorpay_signature: orderSig('order_foreign', 'pay_x'),
+          })
+        ).rejects.toMatchObject({ status: 403, code: 'CHECKOUT_MISMATCH' });
+        expect(m.transaction).not.toHaveBeenCalled();
+      });
+
+      it('treats a retry of an already-applied payment as a no-op (cannot extend the period)', async () => {
+        withKeySecret();
+        const m = verifyPrisma(
+          pendingCheckout({ razorpayOrderId: 'order_1', status: 'COMPLETED', razorpayPaymentId: 'pay_1' }),
+          { status: 'ACTIVE' }
+        );
+
+        const res = await verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+          razorpay_payment_id: 'pay_1',
+          razorpay_order_id: 'order_1',
+          razorpay_signature: orderSig('order_1', 'pay_1'),
+        });
+
+        expect(res).toMatchObject({ success: true, status: 'ACTIVE' });
+        expect(res.message).toContain('already verified');
+        expect(m.transaction).not.toHaveBeenCalled();
+      });
+
+      it('refuses to complete an already-completed checkout with a different payment', async () => {
+        withKeySecret();
+        const m = verifyPrisma(
+          pendingCheckout({ razorpayOrderId: 'order_1', status: 'COMPLETED', razorpayPaymentId: 'pay_1' })
+        );
+
+        await expect(
+          verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+            razorpay_payment_id: 'pay_2',
+            razorpay_order_id: 'order_1',
+            razorpay_signature: orderSig('order_1', 'pay_2'),
+          })
+        ).rejects.toMatchObject({ status: 409, code: 'CHECKOUT_ALREADY_COMPLETED' });
+        expect(m.transaction).not.toHaveBeenCalled();
+      });
+
+      it('lets only one of two concurrent verifies of the same checkout activate', async () => {
+        withKeySecret();
+        const m = verifyPrisma(pendingCheckout({ razorpayOrderId: 'order_1' }));
+        m.claim.mockResolvedValue({ count: 0 }); // another request claimed it first
+
+        await expect(
+          verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+            razorpay_payment_id: 'pay_1',
+            razorpay_order_id: 'order_1',
+            razorpay_signature: orderSig('order_1', 'pay_1'),
+          })
+        ).rejects.toMatchObject({ status: 409, code: 'CHECKOUT_ALREADY_COMPLETED' });
+        expect(m.subUpsert).not.toHaveBeenCalled();
+        expect(m.paymentUpsert).not.toHaveBeenCalled();
+      });
+
+      it('rejects a trial mandate verified after the recorded trial end', async () => {
+        withKeySecret();
+        const m = verifyPrisma(
+          pendingCheckout({
+            razorpaySubscriptionId: 'sub_late',
+            razorpayOrderId: null,
+            isTrialAutopay: true,
+            trialEndsAt: futureDate(-1),
+          })
+        );
+
+        await expect(
+          verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+            razorpay_payment_id: 'pay_late',
+            razorpay_subscription_id: 'sub_late',
+            razorpay_signature: subSig('pay_late', 'sub_late'),
+          })
+        ).rejects.toMatchObject({ status: 410, code: 'CHECKOUT_EXPIRED' });
+        expect(m.transaction).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('webhook', () => {
+      it('rejects every webhook when no webhook secret is configured', async () => {
+        vi.spyOn(razorpayService, 'getWebhookSecret').mockReturnValue('');
+        const createEvent = vi.fn();
+        const mockPrisma = { razorpayWebhookEvent: { findUnique: vi.fn(), create: createEvent } };
+        const raw = JSON.stringify({
+          id: 'evt_forged',
+          event: 'subscription.activated',
+          payload: { subscription: { entity: { id: 'sub_x', notes: { companyId: 'comp_victim' } } } },
+        });
+
+        await expect(processRazorpayWebhook(mockPrisma as any, raw, 'anything')).rejects.toThrow('not configured');
+        expect(createEvent).not.toHaveBeenCalled();
+      });
+
+      it('webhook route answers 503 without a secret even when NODE_ENV is not production', async () => {
+        vi.stubEnv('NODE_ENV', 'development');
+        vi.stubEnv('RAZORPAY_WEBHOOK_SECRET', '');
+        vi.spyOn(razorpayService, 'getWebhookSecret').mockReturnValue('');
+        const app = express();
+        app.use(express.json({ verify: (req: any, _res, buf) => { req.rawBody = buf; } }));
+        app.use('/api', createRazorpayWebhookRouter({} as any));
+
+        const res = await request(app)
+          .post('/api/webhooks/razorpay')
+          .set('x-razorpay-signature', 'forged')
+          .send({ id: 'evt_1', event: 'subscription.activated' });
+
+        expect(res.status).toBe(503);
+      });
+
+      it('applies the plan recorded in signed subscription notes on activation', async () => {
+        const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+        const companyUpdate = vi.fn().mockResolvedValue({});
+        const mockPrisma = {
+          razorpayWebhookEvent: {
+            findUnique: vi.fn().mockResolvedValue(null),
+            create: vi.fn().mockResolvedValue({}),
+            update: vi.fn().mockResolvedValue({}),
+          },
+          subscriptionPlan: {
+            findUnique: vi.fn().mockResolvedValue({ id: 'plan_growth_id', code: 'GROWTH' }),
+          },
+          companySubscription: { updateMany },
+          company: { update: companyUpdate },
+          subscriptionAuditLog: { create: vi.fn().mockResolvedValue({}) },
+        };
+        const [raw, sig] = signedWebhook({
+          id: 'evt_plan_1',
+          event: 'subscription.activated',
+          payload: {
+            subscription: {
+              entity: { id: 'sub_growth_1', notes: { companyId: 'comp_1', planCode: 'GROWTH' } },
+            },
+          },
+        });
+
+        const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
+
+        expect(res.status).toBe('PROCESSED');
+        expect(updateMany).toHaveBeenCalledWith({
+          where: { companyId: 'comp_1' },
+          data: { planId: 'plan_growth_id', razorpaySubscriptionId: 'sub_growth_1' },
+        });
+        expect(companyUpdate).toHaveBeenCalledWith({ where: { id: 'comp_1' }, data: { plan: 'GROWTH' } });
       });
     });
   });
-});
 
+  describe('11. Cancellation stops Razorpay billing', () => {
+    const cancelPrisma = (sub: Record<string, unknown> | null) => {
+      const update = vi.fn().mockResolvedValue({});
+      const audit = vi.fn().mockResolvedValue({});
+      return {
+        prisma: {
+          companySubscription: { findUnique: vi.fn().mockResolvedValue(sub), update },
+          subscriptionAuditLog: { create: audit },
+        },
+        update,
+        audit,
+      };
+    };
+    const mockRazorpaySubscriptions = (remoteStatus: string) => {
+      const fetch = vi.fn().mockResolvedValue({ id: 'sub_rzp_live', status: remoteStatus });
+      const cancel = vi.fn().mockResolvedValue({ id: 'sub_rzp_live', status: 'cancelled' });
+      vi.spyOn(razorpayService, 'getClient').mockReturnValue({ subscriptions: { fetch, cancel } } as any);
+      return { fetch, cancel };
+    };
+
+    it('stops an active subscription at the end of the paid cycle before recording the cancellation', async () => {
+      const { cancel } = mockRazorpaySubscriptions('active');
+      const m = cancelPrisma({ id: 'sub_db_1', status: 'ACTIVE', razorpaySubscriptionId: 'sub_rzp_live' });
+
+      const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/cancel').send({});
+
+      expect(res.status).toBe(200);
+      expect(cancel).toHaveBeenCalledWith('sub_rzp_live', true);
+      expect(m.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ cancelAtPeriodEnd: true }) })
+      );
+    });
+
+    it.each(['authenticated', 'created', 'halted', 'pending'])(
+      'cancels a %s Razorpay subscription immediately so no charge follows',
+      async (remoteStatus) => {
+        const { cancel } = mockRazorpaySubscriptions(remoteStatus);
+        const m = cancelPrisma({ id: 'sub_db_1', status: 'TRIAL', razorpaySubscriptionId: 'sub_rzp_live' });
+
+        const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/cancel').send({});
+
+        expect(res.status).toBe(200);
+        expect(cancel).toHaveBeenCalledWith('sub_rzp_live', false);
+      }
+    );
+
+    it('records the cancellation without calling cancel when Razorpay already cancelled it', async () => {
+      const { cancel } = mockRazorpaySubscriptions('cancelled');
+      const m = cancelPrisma({ id: 'sub_db_1', status: 'ACTIVE', razorpaySubscriptionId: 'sub_rzp_live' });
+
+      const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/cancel').send({});
+
+      expect(res.status).toBe(200);
+      expect(cancel).not.toHaveBeenCalled();
+      expect(m.update).toHaveBeenCalled();
+    });
+
+    it('does not record a cancellation if Razorpay refuses, so autopay is never left running silently', async () => {
+      const { cancel } = mockRazorpaySubscriptions('active');
+      cancel.mockRejectedValue({ error: { description: 'gateway timeout' } });
+      const m = cancelPrisma({ id: 'sub_db_1', status: 'ACTIVE', razorpaySubscriptionId: 'sub_rzp_live' });
+
+      const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/cancel').send({});
+
+      expect(res.status).toBe(502);
+      expect(res.body.error.code).toBe('RAZORPAY_CANCEL_FAILED');
+      expect(m.update).not.toHaveBeenCalled();
+      expect(m.audit).not.toHaveBeenCalled();
+    });
+
+    it('cancels a one-time-payment plan locally when there is no Razorpay subscription', async () => {
+      const getClient = vi.spyOn(razorpayService, 'getClient');
+      const m = cancelPrisma({ id: 'sub_db_1', status: 'ACTIVE', razorpaySubscriptionId: null });
+
+      const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/cancel').send({});
+
+      expect(res.status).toBe(200);
+      expect(getClient).not.toHaveBeenCalled();
+      expect(m.update).toHaveBeenCalled();
+    });
+
+    it('refuses to resume a subscription whose Razorpay mandate was cancelled', async () => {
+      const m = cancelPrisma({
+        id: 'sub_db_1',
+        status: 'ACTIVE',
+        cancelAtPeriodEnd: true,
+        razorpaySubscriptionId: 'sub_rzp_live',
+      });
+
+      const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/resume').send({});
+
+      expect(res.status).toBe(409);
+      expect(res.body.error.code).toBe('MANDATE_CANCELLED');
+      expect(m.update).not.toHaveBeenCalled();
+    });
+  });
+});

@@ -184,9 +184,6 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
             razorpay_subscription_id: rzpResponse.razorpay_subscription_id || checkoutOpts.subscriptionId,
             razorpay_order_id: rzpResponse.razorpay_order_id || checkoutOpts.orderId,
             razorpay_signature: rzpResponse.razorpay_signature,
-            planCode: selectedPlan as any,
-            isTrialAutopay: isTrial,
-            trialDays: 14,
           });
         } catch (checkoutErr: any) {
           console.warn('[REGISTRATION_CHECKOUT_DISMISSED]', checkoutErr?.message);

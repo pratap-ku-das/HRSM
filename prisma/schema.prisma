@@ -472,6 +472,7 @@ model Company {
   subscription             CompanySubscription?
   paymentHistories         PaymentHistory[]
   subscriptionAuditLogs    SubscriptionAuditLog[]
+  subscriptionCheckouts    SubscriptionCheckout[]
 }
 
 // --------------------------------------------------------
@@ -2632,6 +2633,30 @@ model SubscriptionPlan {
   updatedAt      DateTime              @updatedAt
 
   subscriptions  CompanySubscription[]
+  checkouts      SubscriptionCheckout[]
+}
+
+// Server-issued checkout intent. Activation trusts only this record (plan, amount,
+// trial end, owning company), never plan or trial values supplied by the client.
+// A checkout completes exactly once and is bound to the payment that completed it.
+model SubscriptionCheckout {
+  id                     String           @id @default(uuid())
+  companyId              String
+  planId                 String
+  razorpayOrderId        String?          @unique
+  razorpaySubscriptionId String?          @unique
+  isTrialAutopay         Boolean          @default(false)
+  trialEndsAt            DateTime?
+  amount                 Int              // In INR, from the plan at checkout time
+  status                 String           @default("PENDING") // PENDING, COMPLETED
+  razorpayPaymentId      String?          @unique
+  createdAt              DateTime         @default(now())
+  completedAt            DateTime?
+
+  company                Company          @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  plan                   SubscriptionPlan @relation(fields: [planId], references: [id])
+
+  @@index([companyId, status])
 }
 
 model CompanySubscription {

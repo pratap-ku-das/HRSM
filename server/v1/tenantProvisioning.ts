@@ -271,7 +271,6 @@ export async function provisionCompanyWorkspace(
   try {
     checkout = await initializeSubscriptionCheckout(prisma, provisioned.company.id, planCode, {
       withTrial: !isPayNow,
-      trialDays: TRIAL_PERIOD_DAYS,
     });
   } catch (checkoutErr: any) {
     console.warn('[REGISTRATION_CHECKOUT_INIT_WARNING]', checkoutErr?.message);

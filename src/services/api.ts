@@ -816,7 +816,7 @@ export const api = {
       | 'GROWTH_YEARLY'
       | 'BUSINESS_YEARLY'
       | string,
-    options?: { withTrial?: boolean; trialDays?: number }
+    options?: { withTrial?: boolean }
   ): Promise<any> =>
     (await fetchJSON<ApiEnvelope<any>>(`${API_BASE}/v1/subscription/checkout`, {
       method: 'POST',
@@ -824,18 +824,16 @@ export const api = {
       body: JSON.stringify({
         planCode,
         withTrial: options?.withTrial,
-        trialDays: options?.trialDays,
       })
     })).data,
 
+  // The server derives plan, amount and trial from the checkout it issued; only the
+  // Razorpay identifiers and signature are sent.
   verifySubscriptionPayment: async (verificationData: {
     razorpay_payment_id: string;
     razorpay_subscription_id?: string;
     razorpay_order_id?: string;
     razorpay_signature: string;
-    planCode: string;
-    isTrialAutopay?: boolean;
-    trialDays?: number;
   }): Promise<any> =>
     (await fetchJSON<ApiEnvelope<any>>(`${API_BASE}/v1/subscription/verify`, {
       method: 'POST',
