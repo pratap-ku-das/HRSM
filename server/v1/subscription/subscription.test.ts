@@ -954,7 +954,7 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
             entity: {
               id: 'sub_rzp_autopay_1',
               start_at: 1794745059,
-              notes: { companyId: 'comp_auth_1' },
+              notes: { companyId: 'comp_auth_1', isTrialAutopay: 'true' },
             },
           },
         },
@@ -965,8 +965,8 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
       expect(res.status).toBe('PROCESSED');
       expect(updateSubMock).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { companyId: 'comp_auth_1' },
-          data: expect.objectContaining({ status: 'TRIAL' }),
+          where: { companyId: 'comp_auth_1', status: { not: 'ACTIVE' } },
+          data: expect.objectContaining({ status: 'TRIAL', trialEndsAt: new Date(1794745059 * 1000) }),
         })
       );
       expect(createAuditMock).toHaveBeenCalledWith(
@@ -977,6 +977,71 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
           }),
         })
       );
+    });
+
+    describe('subscription.authenticated for a Pay now subscription', () => {
+      const authPrisma = () => {
+        const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+        const auditCreate = vi.fn().mockResolvedValue({});
+        const prisma = {
+          razorpayWebhookEvent: {
+            findUnique: vi.fn().mockResolvedValue(null),
+            create: vi.fn().mockResolvedValue({}),
+            update: vi.fn().mockResolvedValue({}),
+          },
+          companySubscription: { updateMany },
+          subscriptionAuditLog: { create: auditCreate },
+        };
+        return { prisma, updateMany, auditCreate };
+      };
+      const authEvent = (id: string, entity: Record<string, unknown>) =>
+        signedWebhook({ id, event: 'subscription.authenticated', payload: { subscription: { entity } } });
+
+      it('leaves status and period alone when the subscription is not a trial', async () => {
+        const m = authPrisma();
+        // Arrives after verify (and possibly after charged) already made the workspace ACTIVE.
+        const [raw, sig] = authEvent('evt_paynow_auth', {
+          id: 'sub_paynow_1',
+          start_at: Math.floor(Date.now() / 1000),
+          notes: { companyId: 'comp_paynow', isTrialAutopay: 'false' },
+        });
+
+        const res = await processRazorpayWebhook(m.prisma as any, raw, sig);
+
+        expect(res.status).toBe('PROCESSED');
+        expect(m.updateMany).not.toHaveBeenCalled();
+        expect(m.auditCreate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            data: expect.objectContaining({ action: 'WEBHOOK_MANDATE_AUTHENTICATED', newStatus: 'UNCHANGED' }),
+          })
+        );
+      });
+
+      it('treats a subscription without the trial flag as a trial only when billing starts in the future', async () => {
+        const past = authPrisma();
+        const [rawPast, sigPast] = authEvent('evt_legacy_now', {
+          id: 'sub_legacy_now',
+          start_at: Math.floor(Date.now() / 1000) - 60,
+          notes: { companyId: 'comp_legacy' },
+        });
+        await processRazorpayWebhook(past.prisma as any, rawPast, sigPast);
+        expect(past.updateMany).not.toHaveBeenCalled();
+
+        const future = authPrisma();
+        const startAt = Math.floor(futureDate(10).getTime() / 1000);
+        const [rawFuture, sigFuture] = authEvent('evt_legacy_future', {
+          id: 'sub_legacy_future',
+          start_at: startAt,
+          notes: { companyId: 'comp_legacy' },
+        });
+        await processRazorpayWebhook(future.prisma as any, rawFuture, sigFuture);
+        expect(future.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({
+            where: { companyId: 'comp_legacy', status: { not: 'ACTIVE' } },
+            data: expect.objectContaining({ status: 'TRIAL', trialEndsAt: new Date(startAt * 1000) }),
+          })
+        );
+      });
     });
   });
 

@@ -819,28 +819,39 @@ export async function processRazorpayWebhook(
 
       switch (eventType) {
         case 'subscription.authenticated': {
-          const trialEnd = subEntity?.start_at
-            ? new Date(subEntity.start_at * 1000)
-            : new Date(now.getTime() + TRIAL_PERIOD_DAYS * 86_400_000);
+          // Only a trial-autopay subscription (billing starts at a future start_at) puts the
+          // workspace in TRIAL. A "Pay now" subscription is charged straight away and is
+          // made ACTIVE by the verify call and the activated/charged webhooks, which can
+          // arrive before this one, so here it must not touch status or period.
+          const startAt = typeof subEntity?.start_at === 'number' ? new Date(subEntity.start_at * 1000) : null;
+          const trialFlag = subEntity?.notes?.isTrialAutopay;
+          const isTrialMandate =
+            trialFlag === 'true' || (trialFlag === undefined && startAt !== null && startAt > now);
 
-          await prisma.companySubscription.updateMany({
-            where: { companyId },
-            data: {
-              status: 'TRIAL',
-              trialEndsAt: trialEnd,
-              currentPeriodStart: now,
-              currentPeriodEnd: trialEnd,
-              cancelAtPeriodEnd: false,
-              cancelledAt: null,
-            },
-          });
+          if (isTrialMandate) {
+            const trialEnd = startAt ?? new Date(now.getTime() + TRIAL_PERIOD_DAYS * 86_400_000);
+            // A paid (ACTIVE) subscription is never moved back to TRIAL by a late delivery.
+            await prisma.companySubscription.updateMany({
+              where: { companyId, status: { not: 'ACTIVE' } },
+              data: {
+                status: 'TRIAL',
+                trialEndsAt: trialEnd,
+                currentPeriodStart: now,
+                currentPeriodEnd: trialEnd,
+                cancelAtPeriodEnd: false,
+                cancelledAt: null,
+              },
+            });
+          }
           await applyNotedPlan(companyId);
           await prisma.subscriptionAuditLog.create({
             data: {
               companyId,
               action: 'WEBHOOK_MANDATE_AUTHENTICATED',
-              newStatus: 'TRIAL',
-              reason: 'Razorpay subscription.authenticated: UPI/Card mandate authenticated for recurring billing.',
+              newStatus: isTrialMandate ? 'TRIAL' : 'UNCHANGED',
+              reason: isTrialMandate
+                ? 'Razorpay subscription.authenticated: UPI/Card mandate authenticated for recurring billing after the trial.'
+                : 'Razorpay subscription.authenticated: mandate authenticated for an immediate (Pay now) subscription; status is set by the payment.',
             },
           });
           break;
