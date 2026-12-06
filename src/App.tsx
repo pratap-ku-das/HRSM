@@ -11,6 +11,8 @@ import { LoginPage } from './pages/public/LoginPage';
 import { RegisterCompanyPage } from './pages/public/RegisterCompanyPage';
 import { ActivateAccountPage } from './pages/public/ActivateAccountPage';
 import { ResetPasswordPage } from './pages/public/ResetPasswordPage';
+import { LegalPage } from './pages/public/LegalPage';
+import { legalPageForPath } from './config/legal';
 
 // Authenticated HRMS Portal Pages
 import { DashboardOverview } from './pages/dashboard/DashboardOverview';
@@ -92,6 +94,13 @@ const MainApp: React.FC = () => {
       window.removeEventListener('orbithr:subscription-required', handleSubscriptionRequired);
     };
   }, [currentUser]);
+
+  // Public policy pages (/terms, /privacy, /refund-policy, /shipping-policy, /contact) are
+  // reachable by anyone, signed in or not, and never wait on session restore.
+  const legalPage = legalPageForPath(window.location.pathname);
+  if (legalPage) {
+    return <LegalPage slug={legalPage.slug} />;
+  }
 
   if (window.location.pathname === '/activate') {
     return <ActivateAccountPage onNavigateToLogin={() => { window.history.replaceState({}, '', '/'); setPageMode('public_login'); }} />;

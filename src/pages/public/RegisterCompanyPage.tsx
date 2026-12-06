@@ -738,6 +738,15 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
                   )}
                 </button>
               </div>
+              <p className="text-xs leading-5 text-slate-400">
+                {paymentMode === 'TRIAL_AUTOPAY'
+                  ? `With Autopay, ₹${(planPrices[selectedPlan] || 299).toLocaleString('en-IN')} is charged automatically when your 14-day trial ends unless you cancel from Billing before then. `
+                  : ''}
+                By continuing you agree to the{' '}
+                <a href="/terms" target="_blank" rel="noreferrer" className="text-brand-400 hover:text-brand-300 underline">Terms & Conditions</a>,{' '}
+                <a href="/privacy" target="_blank" rel="noreferrer" className="text-brand-400 hover:text-brand-300 underline">Privacy Policy</a> and{' '}
+                <a href="/refund-policy" target="_blank" rel="noreferrer" className="text-brand-400 hover:text-brand-300 underline">Cancellation & Refund Policy</a>.
+              </p>
             </div>
           )}
 

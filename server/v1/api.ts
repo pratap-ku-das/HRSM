@@ -481,7 +481,11 @@ export function createV1Router(prisma: PrismaClient) {
     if(counts.some(Boolean))throw Object.assign(new Error("This employee has operational history. Mark them resigned or terminated instead."),{status:409,code:"EMPLOYEE_HAS_HISTORY"});
     await prisma.employee.updateMany({where:{reportingManagerId:e.id,companyId},data:{reportingManagerId:null}});
     await prisma.employeeOnboarding.deleteMany({where:{createdEmployeeId:e.id,companyId}});
+    const faceEnrollment=await prisma.faceEnrollment.findUnique({where:{employeeId:e.id}});
     await prisma.employee.delete({where:{id:e.id}});
+    // The FaceEnrollment row cascades with the employee; also remove the biometric template
+    // from the face provider so it is not retained after the employee is gone.
+    if(faceEnrollment?.providerFaceId)void deleteEmployeeFace(faceEnrollment.providerFaceId).catch(error=>console.error("Face template cleanup failed:",error));
     if(e.userId){await prisma.user.delete({where:{id:e.userId}})}
     await prisma.auditLog.create({data:{
       companyId,userId:req.auth!.id,userName:req.auth!.id,userRole:req.auth!.role,

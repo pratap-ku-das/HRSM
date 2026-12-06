@@ -481,9 +481,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <strong>Company</strong>
             <a href="tel:+919348532113">Support: +91 9348532113</a>
             <a href="mailto:support@balajione.dev">Email Support</a>
-            <a href="mailto:contact@balajione.dev">Contact</a>
+            <a href="/contact">Contact us</a>
             <a href="/privacy">Privacy policy</a>
             <a href="/terms">Terms & conditions</a>
+            <a href="/refund-policy">Cancellation & refunds</a>
+            <a href="/shipping-policy">Shipping & delivery</a>
           </div>
           <div>
             <strong>Follow</strong>
