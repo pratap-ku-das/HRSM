@@ -208,10 +208,12 @@ export function createSubscriptionRouter(prisma: PrismaClient, authenticate: Req
           const remote: any = await rzp.subscriptions.fetch(sub.razorpaySubscriptionId);
           const remoteStatus = String(remote?.status || '');
           if (!['cancelled', 'completed', 'expired'].includes(remoteStatus)) {
-            // An active subscription stops at the end of the paid cycle (no refund for the
-            // current period). One that has not started billing (trial mandate) or is
-            // halted/pending after failed payments is cancelled now so no charge follows.
-            await rzp.subscriptions.cancel(sub.razorpaySubscriptionId, remoteStatus === 'active');
+            // Always cancel at Razorpay immediately, so no further charge can follow.
+            // A cancel scheduled for the cycle end left no trace on the Razorpay
+            // subscription (still active, renewal still due), so it could not be relied
+            // on. The customer keeps access until the end of the period already paid for:
+            // a CANCELLED subscription stays usable until currentPeriodEnd.
+            await rzp.subscriptions.cancel(sub.razorpaySubscriptionId, false);
           }
         } catch (err: any) {
           console.error('[RAZORPAY_CANCEL_ERROR]', err?.error?.description || err?.message || err);

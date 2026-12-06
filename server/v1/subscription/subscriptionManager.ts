@@ -4,6 +4,8 @@ import { razorpayService, OFFICIAL_PLANS, type RazorpayPlanConfig } from './razo
 
 export const GRACE_PERIOD_DAYS = 7;
 export const TRIAL_PERIOD_DAYS = 14;
+/** How long after the period end an autopay renewal may take to be charged and reported. */
+export const RENEWAL_SETTLEMENT_MS = 24 * 60 * 60 * 1000;
 
 export function getPlanEmployeeLimit(planCode?: string | null): number | null {
   const upper = String(planCode || 'STARTER').toUpperCase();
@@ -250,8 +252,15 @@ export async function getCompanySubscription(
     }
   } else if (effectiveStatus === 'ACTIVE') {
     if (sub.currentPeriodEnd && now > sub.currentPeriodEnd) {
+      const awaitingRenewalCharge =
+        Boolean(sub.razorpaySubscriptionId) &&
+        now.getTime() <= sub.currentPeriodEnd.getTime() + RENEWAL_SETTLEMENT_MS;
       if (sub.cancelAtPeriodEnd) {
         effectiveStatus = 'EXPIRED';
+      } else if (awaitingRenewalCharge) {
+        // Razorpay charges the renewal at the period end and the charged webhook follows
+        // (UPI autopay can take hours). Stay ACTIVE meanwhile instead of showing a paying
+        // customer "payment past due"; a failed charge arrives as subscription.pending.
       } else {
         // Entering grace period
         effectiveStatus = 'PAST_DUE';
@@ -620,6 +629,18 @@ export async function verifyAndActivateSubscription(
 
     const previous = await tx.companySubscription.findUnique({ where: { companyId } });
 
+    // The activated/charged webhooks may already have recorded Razorpay's own billing
+    // period for this subscription (renewal on the calendar date, e.g. 6 Jan rather than
+    // now + 30 days). Keep that later date instead of shortening it.
+    const razorpayPeriodRecorded =
+      !isTrial &&
+      Boolean(razorpay_subscription_id) &&
+      previous?.razorpaySubscriptionId === razorpay_subscription_id &&
+      previous?.currentPeriodEnd instanceof Date &&
+      previous.currentPeriodEnd > periodEnd;
+    const effectivePeriodStart = razorpayPeriodRecorded && previous?.currentPeriodStart ? previous.currentPeriodStart : now;
+    const effectivePeriodEnd = razorpayPeriodRecorded ? previous!.currentPeriodEnd! : periodEnd;
+
     const sub = await tx.companySubscription.upsert({
       where: { companyId },
       create: {
@@ -638,8 +659,8 @@ export async function verifyAndActivateSubscription(
         planId: plan.id,
         razorpaySubscriptionId: razorpay_subscription_id || undefined,
         status: targetStatus,
-        currentPeriodStart: now,
-        currentPeriodEnd: periodEnd,
+        currentPeriodStart: effectivePeriodStart,
+        currentPeriodEnd: effectivePeriodEnd,
         trialEndsAt: isTrial ? checkout.trialEndsAt : undefined,
         cancelAtPeriodEnd: false,
         cancelledAt: null,

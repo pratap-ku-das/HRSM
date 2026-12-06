@@ -11,6 +11,7 @@ import {
   processRazorpayWebhook,
   superAdminOverrideSubscription,
   TRIAL_PERIOD_DAYS,
+  RENEWAL_SETTLEMENT_MS,
 } from './subscriptionManager.js';
 import { createSubscriptionRouter } from './routes.js';
 import { createRazorpayWebhookRouter } from './webhookRoute.js';
@@ -1420,17 +1421,140 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
       return { fetch, cancel };
     };
 
-    it('stops an active subscription at the end of the paid cycle before recording the cancellation', async () => {
+    it('cancels an active subscription at Razorpay immediately before recording the cancellation', async () => {
       const { cancel } = mockRazorpaySubscriptions('active');
       const m = cancelPrisma({ id: 'sub_db_1', status: 'ACTIVE', razorpaySubscriptionId: 'sub_rzp_live' });
 
       const res = await request(routerApp(m.prisma)).post('/api/v1/subscription/cancel').send({});
 
       expect(res.status).toBe(200);
-      expect(cancel).toHaveBeenCalledWith('sub_rzp_live', true);
+      // A cycle-end cancel was not visible on the live Razorpay subscription, so the
+      // renewal could still be charged; cancelling now guarantees no further charge.
+      expect(cancel).toHaveBeenCalledWith('sub_rzp_live', false);
+      expect(cancel).not.toHaveBeenCalledWith('sub_rzp_live', true);
       expect(m.update).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ cancelAtPeriodEnd: true }) })
       );
+    });
+
+    it('keeps access until the end of the paid period after Razorpay reports the cancellation', async () => {
+      const now = Date.now();
+      const sub = {
+        id: 'sub_db_1',
+        companyId: 'comp_1',
+        status: 'CANCELLED',
+        cancelAtPeriodEnd: true,
+        razorpaySubscriptionId: 'sub_rzp_live',
+        currentPeriodStart: new Date(now - 5 * 86_400_000),
+        currentPeriodEnd: new Date(now + 25 * 86_400_000),
+        trialEndsAt: null,
+        plan: { code: 'STARTER', name: 'Starter', price: 299, features: [] },
+      };
+      const prisma = {
+        subscriptionPlan: { upsert: vi.fn().mockResolvedValue({}) },
+        companySubscription: { findUnique: vi.fn().mockResolvedValue(sub), update: vi.fn() },
+      };
+
+      const overview = await getCompanySubscription(prisma as any, 'comp_1');
+
+      expect(overview.isActive).toBe(true);
+      expect(overview.status).toBe('CANCELLED');
+    });
+
+    describe('renewal timing matches Razorpay', () => {
+      const statusPrisma = (sub: Record<string, unknown>) => {
+        const update = vi.fn().mockResolvedValue({});
+        return {
+          prisma: {
+            subscriptionPlan: { upsert: vi.fn().mockResolvedValue({}) },
+            companySubscription: { findUnique: vi.fn().mockResolvedValue(sub), update },
+          },
+          update,
+        };
+      };
+      const activeSub = (periodEndOffsetMs: number, extra: Record<string, unknown> = {}) => ({
+        id: 'sub_db_1',
+        companyId: 'comp_1',
+        status: 'ACTIVE',
+        cancelAtPeriodEnd: false,
+        razorpaySubscriptionId: 'sub_rzp_live',
+        currentPeriodStart: new Date(Date.now() - 30 * 86_400_000),
+        currentPeriodEnd: new Date(Date.now() + periodEndOffsetMs),
+        trialEndsAt: null,
+        gracePeriodEndsAt: null,
+        plan: { code: 'STARTER', name: 'Starter', price: 299, features: [] },
+        ...extra,
+      });
+
+      it('stays ACTIVE while an autopay renewal is being charged just after the period end', async () => {
+        const m = statusPrisma(activeSub(-3 * 3_600_000));
+
+        const overview = await getCompanySubscription(m.prisma as any, 'comp_1');
+
+        expect(overview.status).toBe('ACTIVE');
+        expect(overview.isActive).toBe(true);
+        expect(m.update).not.toHaveBeenCalled();
+      });
+
+      it('moves to PAST_DUE with a grace period once the renewal window has passed without a charge', async () => {
+        const m = statusPrisma(activeSub(-(RENEWAL_SETTLEMENT_MS + 3_600_000)));
+
+        const overview = await getCompanySubscription(m.prisma as any, 'comp_1');
+
+        expect(overview.status).toBe('PAST_DUE');
+        expect(m.update).toHaveBeenCalledWith(
+          expect.objectContaining({ data: expect.objectContaining({ status: 'PAST_DUE' }) })
+        );
+      });
+
+      it('does not apply the renewal window to a plan without Razorpay autopay', async () => {
+        const m = statusPrisma(activeSub(-3 * 3_600_000, { razorpaySubscriptionId: null }));
+
+        const overview = await getCompanySubscription(m.prisma as any, 'comp_1');
+
+        expect(overview.status).toBe('PAST_DUE');
+      });
+
+      it('verify keeps the later Razorpay period end the webhooks already recorded', async () => {
+        withKeySecret();
+        const razorpayEnd = futureDate(31);
+        const razorpayStart = new Date(Date.now() - 10_000);
+        const checkout = pendingCheckout({ razorpaySubscriptionId: 'sub_rzp_paynow', razorpayOrderId: null });
+        const m = verifyPrisma(checkout, {
+          id: 'sub_db_1',
+          status: 'ACTIVE',
+          razorpaySubscriptionId: 'sub_rzp_paynow',
+          currentPeriodStart: razorpayStart,
+          currentPeriodEnd: razorpayEnd,
+        });
+
+        await verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+          razorpay_payment_id: 'pay_paynow_1',
+          razorpay_subscription_id: 'sub_rzp_paynow',
+          razorpay_signature: subSig('pay_paynow_1', 'sub_rzp_paynow'),
+        });
+
+        expect(m.subUpsert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            update: expect.objectContaining({ currentPeriodStart: razorpayStart, currentPeriodEnd: razorpayEnd }),
+          })
+        );
+      });
+
+      it('verify uses now + 30 days when no Razorpay period was recorded yet', async () => {
+        withKeySecret();
+        const checkout = pendingCheckout({ razorpaySubscriptionId: 'sub_rzp_paynow', razorpayOrderId: null });
+        const m = verifyPrisma(checkout, { id: 'sub_db_1', status: 'PENDING', razorpaySubscriptionId: null, currentPeriodEnd: null });
+
+        await verifyAndActivateSubscription(m.prisma as any, 'comp_1', {
+          razorpay_payment_id: 'pay_paynow_2',
+          razorpay_subscription_id: 'sub_rzp_paynow',
+          razorpay_signature: subSig('pay_paynow_2', 'sub_rzp_paynow'),
+        });
+
+        const end: Date = m.subUpsert.mock.calls[0][0].update.currentPeriodEnd;
+        expect(Math.abs(end.getTime() - (Date.now() + 30 * 86_400_000))).toBeLessThan(60_000);
+      });
     });
 
     it.each(['authenticated', 'created', 'halted', 'pending'])(
