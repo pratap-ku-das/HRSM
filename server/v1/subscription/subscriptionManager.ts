@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { PrismaClient, SubscriptionStatus, PaymentStatus } from '@prisma/client';
 import { razorpayService, OFFICIAL_PLANS, type RazorpayPlanConfig } from './razorpayClient.js';
 
@@ -716,7 +717,8 @@ export async function verifyAndActivateSubscription(
 export async function processRazorpayWebhook(
   prisma: PrismaClient,
   rawBody: string | Buffer,
-  signature: string
+  signature: string,
+  headerEventId?: string
 ): Promise<{ status: string; eventType?: string }> {
   const webhookSecret = razorpayService.getWebhookSecret();
 
@@ -737,7 +739,14 @@ export async function processRazorpayWebhook(
     throw new Error('Malformed webhook JSON payload');
   }
 
-  const eventId = event.event_id || event.id;
+  // Razorpay sends the unique event id in the x-razorpay-event-id header, not in the body.
+  // Retries of an event reuse that id and the same body, so if the header is ever missing,
+  // a hash of the signed body still deduplicates retries.
+  const eventId =
+    headerEventId ||
+    event.event_id ||
+    event.id ||
+    `body_sha256:${createHash('sha256').update(payloadString).digest('hex')}`;
   const eventType = event.event;
 
   if (!eventId || !eventType) {

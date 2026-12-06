@@ -703,6 +703,74 @@ describe('OrbitHR Razorpay Subscription Suite', () => {
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('ok');
     });
+
+    // Real Razorpay webhooks carry no id in the body; the id arrives in x-razorpay-event-id.
+    // Production rejected every webhook with "missing eventId" until this was handled.
+    const razorpayShapedEvent = (event: string) => ({
+      entity: 'event',
+      account_id: 'acc_test_1',
+      event,
+      contains: ['order'],
+      payload: { order: { entity: { id: 'order_real_1', status: 'paid' } } },
+      created_at: 1765000000,
+    });
+    const webhookApp = (mockPrisma: unknown) => {
+      const app = express();
+      app.use(express.json({ verify: (req: any, _res, buf) => { req.rawBody = buf; } }));
+      app.use('/api', createRazorpayWebhookRouter(mockPrisma as any));
+      return app;
+    };
+
+    it('processes a Razorpay-shaped webhook using the x-razorpay-event-id header as the event id', async () => {
+      const [raw, sig] = signedWebhook(razorpayShapedEvent('order.paid'));
+      const create = vi.fn().mockResolvedValue({});
+      const update = vi.fn().mockResolvedValue({});
+      const findUnique = vi.fn().mockResolvedValue(null);
+
+      const res = await request(webhookApp({ razorpayWebhookEvent: { findUnique, create, update } }))
+        .post('/api/webhooks/razorpay')
+        .set('content-type', 'application/json')
+        .set('x-razorpay-signature', sig)
+        .set('x-razorpay-event-id', 'evt_header_1')
+        .send(raw);
+
+      expect(res.status).toBe(200);
+      expect(res.body.result).toEqual({ status: 'PROCESSED', eventType: 'order.paid' });
+      expect(findUnique).toHaveBeenCalledWith({ where: { eventId: 'evt_header_1' } });
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ eventId: 'evt_header_1' }) }));
+    });
+
+    it('deduplicates a retried Razorpay webhook by its header event id', async () => {
+      const [raw, sig] = signedWebhook(razorpayShapedEvent('subscription.charged'));
+      const create = vi.fn();
+      const findUnique = vi.fn().mockResolvedValue({ id: 'rec_1', status: 'PROCESSED' });
+
+      const res = await request(webhookApp({ razorpayWebhookEvent: { findUnique, create } }))
+        .post('/api/webhooks/razorpay')
+        .set('content-type', 'application/json')
+        .set('x-razorpay-signature', sig)
+        .set('x-razorpay-event-id', 'evt_header_retry')
+        .send(raw);
+
+      expect(res.status).toBe(200);
+      expect(res.body.result.status).toBe('ALREADY_PROCESSED');
+      expect(findUnique).toHaveBeenCalledWith({ where: { eventId: 'evt_header_retry' } });
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it('falls back to a stable hash of the signed body when no event id is present anywhere', async () => {
+      const [raw, sig] = signedWebhook(razorpayShapedEvent('order.paid'));
+      const ids: string[] = [];
+      for (let i = 0; i < 2; i += 1) {
+        const create = vi.fn().mockResolvedValue({});
+        const mockPrisma = { razorpayWebhookEvent: { findUnique: vi.fn().mockResolvedValue(null), create, update: vi.fn().mockResolvedValue({}) } };
+        const res = await processRazorpayWebhook(mockPrisma as any, raw, sig);
+        expect(res.status).toBe('PROCESSED');
+        ids.push(create.mock.calls[0][0].data.eventId);
+      }
+      expect(ids[0]).toMatch(/^body_sha256:[0-9a-f]{64}$/);
+      expect(ids[1]).toBe(ids[0]);
+    });
   });
 
   describe('7. Subscription Routes & Public Plans Endpoint', () => {

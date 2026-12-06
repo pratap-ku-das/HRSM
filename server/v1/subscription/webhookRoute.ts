@@ -29,7 +29,9 @@ export function createRazorpayWebhookRouter(prisma: PrismaClient) {
     }
 
     try {
-      const result = await processRazorpayWebhook(prisma, rawBody, signature);
+      // Razorpay puts the event's unique id in this header; the body carries no id.
+      const headerEventId = (req.headers['x-razorpay-event-id'] as string) || undefined;
+      const result = await processRazorpayWebhook(prisma, rawBody, signature, headerEventId);
       return res.status(200).json({ status: 'ok', result });
     } catch (err: any) {
       console.error('[RAZORPAY_WEBHOOK_ERROR]', err?.message || err);
