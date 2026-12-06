@@ -1,7 +1,8 @@
 import request from 'supertest';
-import { describe, expect, it, vi, beforeAll } from 'vitest';
+import { describe, expect, it, vi, beforeAll, afterEach } from 'vitest';
 import jwt from 'jsonwebtoken';
 import { app, prisma } from '../index.js';
+import { razorpayService } from './subscription/razorpayClient.js';
 
 const JWT_SECRET = 'D7qL9vN2xR5mK8sP4cT6wY3fH1jB0zEa';
 process.env.JWT_ACCESS_SECRET = JWT_SECRET;
@@ -188,13 +189,29 @@ describe('OrbitHR Legacy API Hardening & Security Remediation Suite', () => {
   });
 
   describe('5. Webhook Security (Fail-Closed)', () => {
+    // Each case sets the secret itself so the result never depends on the machine's .env.
+    afterEach(() => vi.restoreAllMocks());
+
     it('rejects webhooks with missing signature header with 400', async () => {
+      vi.spyOn(razorpayService, 'getWebhookSecret').mockReturnValue('whsec_test_configured');
       const res = await request(app)
         .post('/api/webhooks/razorpay')
         .send({ event: 'payment.failed' });
 
       expect(res.status).toBe(400);
       expect(res.body.error).toContain('Missing x-razorpay-signature header');
+    });
+
+    it('refuses webhooks with 503 when no webhook secret is configured', async () => {
+      vi.spyOn(razorpayService, 'getWebhookSecret').mockReturnValue('');
+      vi.stubEnv('RAZORPAY_WEBHOOK_SECRET', '');
+      const res = await request(app)
+        .post('/api/webhooks/razorpay')
+        .set('x-razorpay-signature', 'any')
+        .send({ event: 'payment.failed' });
+
+      expect(res.status).toBe(503);
+      vi.unstubAllEnvs();
     });
   });
 });
