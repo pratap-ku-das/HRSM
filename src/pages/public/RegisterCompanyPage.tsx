@@ -364,7 +364,7 @@ export const RegisterCompanyPage: React.FC<RegisterCompanyPageProps> = ({
                       type="text"
                       value={address}
                       onChange={(e) => setAddress(e.target.value)}
-                      placeholder="Bengaluru, Karnataka, India"
+                      placeholder="City, State, India"
                       className="w-full bg-slate-800 border border-slate-700 rounded-xl pl-9 pr-3 py-2 text-white placeholder-slate-500 focus:outline-none focus:border-brand-500"
                     />
                   </div>
